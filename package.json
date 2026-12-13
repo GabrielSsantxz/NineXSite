@@ -1,4 +1,4 @@
-<<<<<<< HEAD
+
 {
   "name": "ninex-discord-moderation",
   "version": "1.0.0",
@@ -9,7 +9,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test",
-    "check": "node --check src/server.js && node --check src/database.js && node --check src/permissions.js && node --check src/admin.js && node --check src/automations.js && node --check src/audit.js && node --check src/moderation.js && node --check src/tickets.js && node --check src/bot.js && node --check public/app.js && node --check test/permissions.test.js && node --check test/tickets.test.js && node --check test/admin.test.js && node --check test/automations.test.js"
+    "check": "node --check src/server.js && node --check src/database.js && node --check src/database-path.js && node --check src/permissions.js && node --check src/admin.js && node --check src/automations.js && node --check src/audit.js && node --check src/moderation.js && node --check src/tickets.js && node --check src/bot.js && node --check public/app.js && node --check test/database-path.test.js && node --check test/permissions.test.js && node --check test/tickets.test.js && node --check test/admin.test.js && node --check test/automations.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -23,29 +23,3 @@
     "helmet": "^8.1.0"
   }
 }
-=======
-{
-  "name": "ninex-discord-moderation",
-  "version": "1.0.0",
-  "private": true,
-  "description": "NineX: painel seguro de moderação Discord com OAuth2, bot e auditoria persistente.",
-  "main": "src/server.js",
-  "scripts": {
-    "start": "node src/server.js",
-    "dev": "node --watch src/server.js",
-    "test": "node --test",
-    "check": "node --check src/server.js && node --check src/database.js && node --check src/permissions.js && node --check src/admin.js && node --check src/automations.js && node --check src/audit.js && node --check src/moderation.js && node --check src/tickets.js && node --check src/bot.js && node --check public/app.js && node --check test/permissions.test.js && node --check test/tickets.test.js && node --check test/admin.test.js && node --check test/automations.test.js"
-  },
-  "engines": {
-    "node": ">=20"
-  },
-  "dependencies": {
-    "better-sqlite3": "^12.2.0",
-    "discord.js": "^14.22.1",
-    "dotenv": "^16.6.1",
-    "express": "^5.1.0",
-    "express-rate-limit": "^8.1.0",
-    "helmet": "^8.1.0"
-  }
-}
->>>>>>> 606e03e7cddefcfc0440621d6180f339143cf952

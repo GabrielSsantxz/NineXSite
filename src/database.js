@@ -1,11 +1,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const Database = require("better-sqlite3");
+const { getDatabasePath } = require("./database-path");
 
-const defaultDatabasePath = process.env.RAILWAY_VOLUME_MOUNT_PATH
-  ? path.join(process.env.RAILWAY_VOLUME_MOUNT_PATH, "moderation.sqlite")
-  : "./data/moderation.sqlite";
-const databasePath = path.resolve(process.env.DATABASE_PATH || defaultDatabasePath);
+const databasePath = getDatabasePath();
 fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 
 const db = new Database(databasePath);
