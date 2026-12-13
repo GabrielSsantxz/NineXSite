@@ -1,0 +1,1245 @@
+require("dotenv").config();
+
+const crypto = require("node:crypto");
+const path = require("node:path");
+const express = require("express");
+const helmet = require("helmet");
+const { rateLimit } = require("express-rate-limit");
+const { Client, GatewayIntentBits, Partials, PermissionFlagsBits, ChannelType } = require("discord.js");
+const db = require("./database");
+const { configuredRoles, getActorAccess, roleDefinition, validateRolePermissions } = require("./permissions");
+const { applyModeration } = require("./moderation");
+const { recordActivity } = require("./audit");
+const { updateTicketChannel } = require("./tickets");
+const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
+const { isSafeAutoRole } = require("./automations");
+const { startBot } = require("./bot");
+const { EventEmitter } = require("node:events");
+
+const app = express();
+const events = new EventEmitter();
+const staffStreams = new Map();
+const PORT = Number(process.env.PORT) || 3000;
+const GUILD_ID = process.env.DISCORD_GUILD_ID;
+const PUBLIC_URL = process.env.PUBLIC_URL || `http://localhost:${PORT}`;
+const COOKIE_NAME = "mod_session";
+const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
+
+function managedRoleIds(guildId) {
+  const savedRoleIds = db.prepare(
+    "SELECT role_id FROM role_permissions WHERE guild_id = ?",
+  ).all(guildId).map((row) => row.role_id);
+  return [...new Set([...Object.keys(configuredRoles()), ...savedRoleIds])];
+}
+
+app.disable("x-powered-by");
+if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
+app.use(helmet({
+  strictTransportSecurity: process.env.NODE_ENV === "production" ? undefined : false,
+  crossOriginResourcePolicy: { policy: "same-site" },
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:", "https://cdn.discordapp.com", "https://media.discordapp.net"],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'", "https://discord.com"],
+      upgradeInsecureRequests: process.env.NODE_ENV === "production" ? [] : null,
+    },
+  },
+}));
+app.use(express.json({ limit: "64kb" }));
+app.use(sessionMiddleware);
+
+function sessionCookie(value, maxAge) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${COOKIE_NAME}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+function signSessionId(id) {
+  return crypto.createHmac("sha256", process.env.SESSION_SECRET || "setup-required").update(id).digest("base64url");
+}
+
+function validSessionCookie(value) {
+  if (!value) return null;
+  const separator = value.lastIndexOf(".");
+  if (separator < 1) return null;
+  const id = value.slice(0, separator);
+  const signature = value.slice(separator + 1);
+  const expected = signSessionId(id);
+  if (signature.length !== expected.length) return null;
+  return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ? id : null;
+}
+
+function sessionMiddleware(req, res, next) {
+  const cookies = Object.fromEntries((req.headers.cookie || "").split(";").filter(Boolean).map((part) => {
+    const index = part.indexOf("=");
+    return [part.slice(0, index).trim(), part.slice(index + 1).trim()];
+  }));
+  const sessionId = validSessionCookie(cookies[COOKIE_NAME]);
+  const stored = sessionId
+    ? db.prepare("SELECT data FROM sessions WHERE sid = ? AND expires_at > ?").get(sessionId, Date.now())
+    : null;
+  req.sessionId = stored ? sessionId : null;
+  req.session = stored ? JSON.parse(stored.data) : {};
+  req.sessionDirty = false;
+  req.saveSession = (writeCookie = true) => {
+    if (!req.sessionId) req.sessionId = crypto.randomBytes(32).toString("base64url");
+    const expiresAt = Date.now() + SESSION_TTL_MS;
+    db.prepare("INSERT OR REPLACE INTO sessions (sid, data, expires_at) VALUES (?, ?, ?)")
+      .run(req.sessionId, JSON.stringify(req.session), expiresAt);
+    if (writeCookie) {
+      res.setHeader("Set-Cookie", sessionCookie(`${req.sessionId}.${signSessionId(req.sessionId)}`, SESSION_TTL_MS / 1000));
+    }
+    req.sessionDirty = false;
+  };
+  req.destroySession = () => {
+    if (req.sessionId) db.prepare("DELETE FROM sessions WHERE sid = ?").run(req.sessionId);
+    req.sessionId = null;
+    req.session = {};
+    res.setHeader("Set-Cookie", sessionCookie("", 0));
+  };
+  if (!stored && sessionId) res.setHeader("Set-Cookie", sessionCookie("", 0));
+  if (req.sessionId) req.sessionDirty = false;
+  res.on("finish", () => {
+    if (req.sessionDirty) req.saveSession(false);
+  });
+  next();
+}
+
+function markSessionDirty(req) {
+  req.sessionDirty = true;
+}
+
+function isDiscordConfigured() {
+  return Boolean(process.env.DISCORD_CLIENT_ID && process.env.DISCORD_CLIENT_SECRET
+    && process.env.DISCORD_BOT_TOKEN && GUILD_ID && process.env.DISCORD_REDIRECT_URI);
+}
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildPresences,
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildMessages,
+  ],
+  partials: [Partials.GuildMember, Partials.User],
+});
+const verifiedMembers = new Map();
+async function fetchVerifiedMember(guild, userId) {
+  const cached = verifiedMembers.get(userId);
+  if (cached && cached.expiresAt > Date.now()) return cached.member;
+  const member = await guild.members.fetch({ user: userId, force: true });
+  verifiedMembers.set(userId, { member, expiresAt: Date.now() + 30_000 });
+  return member;
+}
+
+function notifyAccessChanged(userId) {
+  const streams = staffStreams.get(userId);
+  if (!streams) return;
+  for (const response of streams) {
+    if (response.destroyed || response.writableEnded || !response.writable) {
+      streams.delete(response);
+      continue;
+    }
+    response.write("event: access-changed\ndata: {}\n\n");
+    response.end();
+  }
+  if (!streams.size) staffStreams.delete(userId);
+}
+
+function notifyRoleAccessChanged(roleId) {
+  for (const [userId, entry] of verifiedMembers) {
+    if (entry.member.roles.cache.has(roleId)) notifyAccessChanged(userId);
+  }
+}
+
+client.on("guildMemberUpdate", (before, member) => {
+  verifiedMembers.set(member.id, { member, expiresAt: Date.now() + 30_000 });
+  const rolesChanged = before.roles.cache.size !== member.roles.cache.size
+    || before.roles.cache.some((role) => !member.roles.cache.has(role.id));
+  if (!rolesChanged) return;
+  notifyAccessChanged(member.id);
+});
+client.on("guildMemberRemove", (member) => {
+  verifiedMembers.delete(member.id);
+  notifyAccessChanged(member.id);
+});
+let botStartError = null;
+if (process.env.DISCORD_BOT_TOKEN) {
+  startBot(client, { events, db }).catch((error) => {
+    botStartError = error.message;
+    console.error("Falha ao iniciar o bot Discord:", error);
+  });
+}
+
+function apiError(res, error) {
+  const status = Number.isInteger(error.status) ? error.status : 500;
+  if (status >= 500) console.error("Erro na API:", error);
+  return res.status(status).json({ error: status >= 500 ? "Erro interno. Tente novamente." : error.message });
+}
+
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+}
+
+function requireStaff(permission) {
+  return async (req, res, next) => {
+    try {
+      if (!req.session.discordId) {
+        return res.status(401).json({ error: "Entre com o Discord para continuar." });
+      }
+      if (!client.isReady()) return res.status(503).json({ error: "O bot Discord está desconectado; a verificação de cargos está indisponível." });
+      const guild = await client.guilds.fetch(GUILD_ID);
+      const member = await fetchVerifiedMember(guild, req.session.discordId);
+      const access = getActorAccess(member, db, guild.id);
+      if (!access.can("site.access")) return res.status(403).json({ error: "Seu cargo não possui permissão de entrada neste painel." });
+      if (permission && !access.can(permission)) return res.status(403).json({ error: "Seu cargo não tem permissão para esta área." });
+      req.staff = { guild, member, access, user: member.user };
+      return next();
+    } catch (error) {
+      if (error.code === 10004 || error.code === 10007 || error.code === 10013) {
+        return res.status(403).json({ error: "Não foi possível confirmar seu acesso ao servidor. Verifique se você ainda é membro." });
+      }
+      return next(error);
+    }
+  };
+}
+
+const authenticateStaff = (permission) => asyncRoute(async (req, res, next) => {
+  return requireStaff(permission)(req, res, next);
+});
+
+function requireCsrf(req, res, next) {
+  const origin = req.get("origin");
+  let trustedOrigin;
+  try {
+    trustedOrigin = new URL(PUBLIC_URL).origin;
+  } catch (error) {
+    return next(new Error("PUBLIC_URL invalida."));
+  }
+  if (!origin || origin !== trustedOrigin || !req.session.csrf
+    || req.get("x-csrf-token") !== req.session.csrf) {
+    return res.status(403).json({ error: "Requisição bloqueada pela proteção CSRF. Atualize o painel e tente novamente." });
+  }
+  next();
+}
+
+const mutating = [requireCsrf];
+const oauthLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
+const moderationLimiter = rateLimit({ windowMs: 60 * 1000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false });
+
+app.get("/api/status", (_req, res) => {
+  const required = ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID", "DISCORD_REDIRECT_URI", "SESSION_SECRET"];
+  const missing = required.filter((key) => !process.env[key]);
+  res.json({
+    configured: isDiscordConfigured() && Boolean(process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 32),
+    missing: missing.filter((key) => key !== "DISCORD_CLIENT_SECRET" && key !== "DISCORD_BOT_TOKEN" && key !== "SESSION_SECRET"),
+    botConnected: client.isReady(),
+    botError: Boolean(botStartError),
+  });
+});
+
+app.get("/auth/discord", oauthLimiter, (req, res) => {
+  if (!isDiscordConfigured() || !process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
+    return res.status(503).send("Configure as credenciais Discord e SESSION_SECRET no ambiente antes de entrar.");
+  }
+  const state = crypto.randomBytes(32).toString("hex");
+  req.session.oauthState = state;
+  markSessionDirty(req);
+  req.saveSession();
+  const parameters = new URLSearchParams({
+    client_id: process.env.DISCORD_CLIENT_ID,
+    redirect_uri: process.env.DISCORD_REDIRECT_URI,
+    response_type: "code",
+    scope: "identify",
+    state,
+  });
+  res.redirect(`https://discord.com/oauth2/authorize?${parameters.toString()}`);
+});
+
+app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
+  const { code, state, error } = req.query;
+  if (error) return res.redirect("/?login=cancelled");
+  if (typeof code !== "string" || typeof state !== "string" || !req.session.oauthState
+    || state !== req.session.oauthState) {
+    req.destroySession();
+    return res.redirect("/?login=invalid");
+  }
+  if (!client.isReady()) return res.redirect("/?login=bot-offline");
+
+  const tokenResponse = await fetch("https://discord.com/api/oauth2/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: process.env.DISCORD_CLIENT_ID,
+      client_secret: process.env.DISCORD_CLIENT_SECRET,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: process.env.DISCORD_REDIRECT_URI,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!tokenResponse.ok) throw Object.assign(new Error("Falha na troca do código OAuth com o Discord."), { status: 502 });
+  const token = await tokenResponse.json();
+  const userResponse = await fetch("https://discord.com/api/users/@me", {
+    headers: { Authorization: `Bearer ${token.access_token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!userResponse.ok) throw Object.assign(new Error("Não foi possível identificar a conta Discord."), { status: 502 });
+  const discordUser = await userResponse.json();
+
+  let guild;
+  let member;
+  try {
+    guild = await client.guilds.fetch(GUILD_ID);
+    member = await guild.members.fetch({ user: discordUser.id, force: true });
+  } catch (error) {
+    if ([10004, 10007, 10013].includes(error.code)) return res.redirect("/?login=not-member");
+    throw error;
+  }
+  const access = getActorAccess(member, db, guild.id);
+  if (!access.roleIds.length) return res.redirect("/?login=unauthorized");
+
+  const oldId = req.sessionId;
+  req.sessionId = crypto.randomBytes(32).toString("base64url");
+  req.session = {
+    discordId: discordUser.id,
+    csrf: crypto.randomBytes(32).toString("base64url"),
+  };
+  if (oldId) db.prepare("DELETE FROM sessions WHERE sid = ?").run(oldId);
+  req.saveSession();
+  res.redirect("/");
+}));
+
+app.post("/auth/logout", requireCsrf, (req, res) => {
+  const userId = req.session.discordId;
+  req.destroySession();
+  if (userId) notifyAccessChanged(userId);
+  res.json({ ok: true });
+});
+
+app.get("/api/me", authenticateStaff(), (req, res) => {
+  if (!req.session.csrf) {
+    req.session.csrf = crypto.randomBytes(32).toString("base64url");
+    markSessionDirty(req);
+  }
+  res.json({
+    user: {
+      id: req.staff.user.id,
+      username: req.staff.user.username,
+      globalName: req.staff.user.globalName,
+      avatar: req.staff.user.displayAvatarURL({ size: 128, extension: "png" }),
+    },
+    guild: { id: req.staff.guild.id, name: req.staff.guild.name, icon: req.staff.guild.iconURL({ size: 64 }) },
+    roles: req.staff.access.roleIds.map((id) => req.staff.guild.roles.cache.get(id)?.name || id),
+    permissions: req.staff.access.permissions,
+    rank: req.staff.access.rank,
+    csrf: req.session.csrf,
+  });
+});
+
+app.get("/api/events", authenticateStaff(), (req, res) => {
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders();
+  const send = (payload) => {
+    if (res.destroyed || res.writableEnded || !res.writable) return;
+    res.write(`event: update\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+  const listener = (payload) => send(payload);
+  events.on("update", listener);
+  const userId = req.staff.user.id;
+  const userStreams = staffStreams.get(userId) || new Set();
+  userStreams.add(res);
+  staffStreams.set(userId, userStreams);
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    events.off("update", listener);
+    userStreams.delete(res);
+    if (!userStreams.size) staffStreams.delete(userId);
+  };
+  const heartbeat = setInterval(() => {
+    const active = db.prepare("SELECT 1 FROM sessions WHERE sid = ? AND expires_at > ?").get(req.sessionId, Date.now());
+    if (!active) {
+      res.end();
+      return;
+    }
+    if (res.destroyed || res.writableEnded || !res.writable) {
+      cleanup();
+      return;
+    }
+    res.write(": keepalive\n\n");
+  }, 25000);
+  res.once("close", cleanup);
+  res.once("finish", cleanup);
+});
+
+app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
+  const guildId = req.staff.guild.id;
+  const count = (action) => db.prepare(
+    "SELECT COUNT(*) AS count FROM moderation_actions WHERE guild_id = ? AND action = ?",
+  ).get(guildId, action).count;
+  const totals = db.prepare(
+    "SELECT COUNT(*) AS total FROM moderation_actions WHERE guild_id = ?",
+  ).get(guildId).total;
+  const recent = db.prepare(`
+    SELECT id, actor_tag, target_tag, target_id, action, reason, created_at
+    FROM (
+      SELECT id, actor_tag, target_tag, target_id, action, reason, created_at FROM moderation_actions WHERE guild_id = ?
+      UNION ALL
+      SELECT id, actor_tag, target_tag, target_id, action, reason, created_at FROM activity_events WHERE guild_id = ?
+    ) ORDER BY created_at DESC LIMIT 7
+  `).all(guildId, guildId);
+  const daily = db.prepare(`
+    SELECT date(created_at) AS date, COUNT(*) AS count
+    FROM moderation_actions WHERE guild_id = ? AND created_at >= datetime('now', '-6 days')
+    GROUP BY date(created_at) ORDER BY date(created_at)
+  `).all(guildId);
+  const growth = db.prepare(`
+    SELECT date(created_at) AS date,
+      SUM(CASE WHEN action = 'member_join' THEN 1 ELSE 0 END) AS joined,
+      SUM(CASE WHEN action = 'member_leave' THEN 1 ELSE 0 END) AS departed
+    FROM activity_events
+    WHERE guild_id = ? AND action IN ('member_join', 'member_leave')
+      AND created_at >= datetime('now', '-6 days')
+    GROUP BY date(created_at) ORDER BY date(created_at)
+  `).all(guildId);
+  const openTickets = db.prepare(
+    "SELECT COUNT(*) AS count FROM tickets WHERE guild_id = ? AND status = 'open'",
+  ).get(guildId).count;
+  const online = req.staff.guild.members.cache.filter((member) => member.presence?.status && member.presence.status !== "offline").size;
+  res.json({
+    members: req.staff.guild.memberCount,
+    online,
+    onlineAvailable: client.options.intents.has(GatewayIntentBits.GuildPresences)
+      && req.staff.guild.members.cache.size >= req.staff.guild.memberCount,
+    punishments: totals,
+    bans: count("ban"),
+    warnings: db.prepare(`
+      SELECT COUNT(*) AS count FROM moderation_actions a
+      WHERE a.guild_id = ? AND a.action = 'warn'
+        AND NOT EXISTS (SELECT 1 FROM moderation_actions u WHERE u.related_id = a.id AND u.action = 'unwarn')
+    `).get(guildId).count,
+    timeouts: count("timeout"),
+    openTickets,
+    botConnected: client.isReady(),
+    recent,
+    daily,
+    growth,
+  });
+});
+
+app.get("/api/members", authenticateStaff("members.read"), asyncRoute(async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+  const parsedOffset = Number.parseInt(typeof req.query.offset === "string" ? req.query.offset : "0", 10);
+  const offset = Number.isSafeInteger(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
+  const pageSize = 50;
+  let members;
+  let total;
+  let nextOffset = null;
+  if (query.length >= 2 && /^\d{17,20}$/.test(query)) {
+    const member = await req.staff.guild.members.fetch(query).catch(() => null);
+    members = member ? [member] : [];
+    total = members.length;
+  } else if (query.length >= 2) {
+    members = [...(await req.staff.guild.members.fetch({ query, limit: 100 })).values()];
+    total = members.length;
+  } else {
+    let cachedMembers = req.staff.guild.members.cache;
+    if (cachedMembers.size < req.staff.guild.memberCount) {
+      cachedMembers = await req.staff.guild.members.fetch();
+    }
+    const allMembers = [...cachedMembers.values()]
+      .sort((a, b) => a.user.username.localeCompare(b.user.username, "pt-BR"));
+    total = allMembers.length;
+    members = allMembers.slice(offset, offset + pageSize);
+    if (offset + members.length < total) nextOffset = offset + members.length;
+  }
+  res.json({
+    total,
+    nextOffset,
+    members: members.map((member) => ({
+      id: member.id,
+      username: member.user.username,
+      globalName: member.user.globalName,
+      avatar: member.user.displayAvatarURL({ size: 64, extension: "png" }),
+      roles: member.roles.cache.filter((role) => role.id !== req.staff.guild.id).map((role) => role.name),
+      joinedAt: member.joinedAt,
+    })),
+  });
+}));
+
+app.get("/api/members/:id", authenticateStaff("members.read"), asyncRoute(async (req, res) => {
+  const member = await req.staff.guild.members.fetch(req.params.id).catch(() => null);
+  if (!member) return res.status(404).json({ error: "Membro não encontrado neste servidor." });
+  const guildId = req.staff.guild.id;
+  const actions = db.prepare(`
+    SELECT id, actor_tag, action, reason, created_at, duration_ms
+    FROM moderation_actions WHERE guild_id = ? AND target_id = ? ORDER BY id DESC LIMIT 30
+  `).all(guildId, member.id);
+  const warnings = db.prepare(`
+    SELECT a.id, a.actor_tag, a.reason, a.created_at
+    FROM moderation_actions a
+    WHERE a.guild_id = ? AND a.target_id = ? AND a.action = 'warn'
+      AND NOT EXISTS (SELECT 1 FROM moderation_actions u WHERE u.related_id = a.id AND u.action = 'unwarn')
+    ORDER BY a.id DESC
+  `).all(guildId, member.id);
+  const notes = db.prepare(`
+    SELECT id, actor_tag, note, created_at FROM member_notes
+    WHERE guild_id = ? AND member_id = ? ORDER BY id DESC LIMIT 30
+  `).all(guildId, member.id);
+  res.json({
+    member: {
+      id: member.id,
+      username: member.user.username,
+      globalName: member.user.globalName,
+      avatar: member.user.displayAvatarURL({ size: 128, extension: "png" }),
+      roles: member.roles.cache.filter((role) => role.id !== guildId).map((role) => role.name),
+      joinedAt: member.joinedAt,
+      createdAt: member.user.createdAt,
+      timedOutUntil: member.communicationDisabledUntil,
+    },
+    actions,
+    warnings,
+    notes: req.staff.access.can("members.notes") ? notes : [],
+  });
+}));
+
+app.post("/api/members/:id/notes", mutating, authenticateStaff("members.notes"), asyncRoute(async (req, res) => {
+  const note = typeof req.body.note === "string" ? req.body.note.trim() : "";
+  if (!note || note.length > 2000) return res.status(400).json({ error: "A observação deve ter entre 1 e 2.000 caracteres." });
+  const member = await req.staff.guild.members.fetch(req.params.id).catch(() => null);
+  if (!member) return res.status(404).json({ error: "Membro não encontrado neste servidor." });
+  const createNote = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO member_notes (guild_id, member_id, actor_id, actor_tag, note)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(req.staff.guild.id, req.params.id, req.staff.user.id, req.staff.user.tag, note);
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: req.params.id,
+      targetTag: member.user.tag,
+      action: "member_note",
+      reason: "Observação interna adicionada; conteúdo restrito ao painel de membro.",
+    });
+    return Number(result.lastInsertRowid);
+  });
+  const id = createNote();
+  events.emit("update", { type: "member_note", memberId: req.params.id });
+  res.status(201).json({ id });
+}));
+
+app.get("/api/warnings", authenticateStaff("history.read"), (req, res) => {
+  const warnings = db.prepare(`
+    SELECT a.id, a.actor_id, a.actor_tag, a.target_id, a.target_tag, a.reason, a.created_at
+    FROM moderation_actions a
+    WHERE a.guild_id = ? AND a.action = 'warn'
+      AND NOT EXISTS (SELECT 1 FROM moderation_actions u WHERE u.related_id = a.id AND u.action = 'unwarn')
+    ORDER BY a.id DESC LIMIT 100
+  `).all(req.staff.guild.id);
+  res.json({ warnings });
+});
+
+app.post("/api/moderation", mutating, moderationLimiter, authenticateStaff(), asyncRoute(async (req, res) => {
+  const { action, targetId, reason, durationMs, relatedId } = req.body;
+  const result = await applyModeration({
+    guild: req.staff.guild,
+    actor: req.staff.member,
+    actorAccess: req.staff.access,
+    action,
+    targetId,
+    reason,
+    durationMs,
+    relatedId,
+  });
+  events.emit("update", { type: "moderation", action, targetId });
+  res.status(201).json(result);
+}));
+
+app.get("/api/logs", authenticateStaff("logs.read"), (req, res) => {
+  const filters = ["guild_id = ?"];
+  const parameters = [req.staff.guild.id];
+  const action = typeof req.query.action === "string" ? req.query.action : "";
+  if (action && [
+    "ban", "unban", "kick", "timeout", "untimeout", "warn", "unwarn",
+    "member_join", "member_leave", "role_change", "role_permissions_change",
+    "server_settings_change", "ticket_open", "ticket_claim", "ticket_close",
+    "ticket_reopen", "ticket_note", "member_note",
+  ].includes(action)) {
+    filters.push("action = ?");
+    parameters.push(action);
+  }
+  for (const [key, column] of [["actor", "actor_id"], ["target", "target_id"]]) {
+    const value = typeof req.query[key] === "string" ? req.query[key].trim().slice(0, 50) : "";
+    if (value) {
+      filters.push(`${column} = ?`);
+      parameters.push(value);
+    }
+  }
+  for (const [key, comparator] of [["from", ">="], ["to", "<="]]) {
+    const value = typeof req.query[key] === "string" ? req.query[key] : "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      filters.push(`date(created_at) ${comparator} date(?)`);
+      parameters.push(value);
+    }
+  }
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+  const logSource = req.query.scope === "moderation"
+    ? `SELECT id, guild_id, actor_id, actor_tag, target_id, target_tag, action, reason, duration_ms, created_at
+       FROM moderation_actions`
+    : `SELECT id, guild_id, actor_id, actor_tag, target_id, target_tag, action, reason, duration_ms, created_at
+       FROM moderation_actions
+       UNION ALL
+       SELECT id, guild_id, actor_id, actor_tag, target_id, target_tag, action, reason, NULL AS duration_ms, created_at
+       FROM activity_events`;
+  const logs = db.prepare(`
+    SELECT id, actor_id, actor_tag, target_id, target_tag, action, reason, duration_ms, created_at
+    FROM (${logSource}) WHERE ${filters.join(" AND ")} ORDER BY created_at DESC LIMIT ?
+  `).all(...parameters, limit);
+  res.json({ logs });
+});
+
+app.get("/api/staff", authenticateStaff("staff.read"), asyncRoute(async (req, res) => {
+  const guild = req.staff.guild;
+  let membersCache = guild.members.cache;
+  if (membersCache.size < guild.memberCount) {
+    membersCache = await guild.members.fetch();
+  }
+  const allStaffMembers = new Map();
+  const result = managedRoleIds(req.staff.guild.id).map((roleId) => {
+    const role = guild.roles.cache.get(roleId);
+    if (!role) return null;
+    const definition = roleDefinition(roleId, db, req.staff.guild.id);
+    const members = membersCache
+      .filter((member) => member.roles.cache.has(roleId))
+      .map((member) => ({
+        id: member.id,
+        username: member.user.username,
+        globalName: member.user.globalName,
+        avatar: member.user.displayAvatarURL({ size: 128, extension: "png" }),
+        status: member.presence?.status || "unknown",
+        joinedAt: member.joinedAt,
+      }));
+    for (const member of members) {
+      const current = allStaffMembers.get(member.id);
+      if (!current || member.status === "online" || member.status === "idle" || member.status === "dnd") {
+        allStaffMembers.set(member.id, member);
+      }
+    }
+    return {
+      id: roleId,
+      name: role.name,
+      color: role.hexColor,
+      rank: definition?.rank || 0,
+      permissions: definition?.permissions || [],
+      memberCount: members.length,
+      onlineCount: members.filter((member) => ["online", "idle", "dnd"].includes(member.status)).length,
+      members,
+    };
+  }).filter(Boolean).sort((a, b) => b.rank - a.rank || b.memberCount - a.memberCount);
+  const uniqueStaff = [...allStaffMembers.values()];
+  res.json({
+    roles: result,
+    summary: {
+      members: uniqueStaff.length,
+      online: uniqueStaff.filter((member) => ["online", "idle", "dnd"].includes(member.status)).length,
+      offline: uniqueStaff.filter((member) => member.status === "offline").length,
+      unknownPresence: uniqueStaff.filter((member) => member.status === "unknown").length,
+    },
+  });
+}));
+
+app.get("/api/roles", authenticateStaff("roles.manage"), (req, res) => {
+  const roles = managedRoleIds(req.staff.guild.id).map((roleId) => {
+    const role = req.staff.guild.roles.cache.get(roleId);
+    if (!role) return null;
+    const definition = roleDefinition(roleId, db, req.staff.guild.id);
+    const memberCount = req.staff.guild.members.cache.filter((member) => member.roles.cache.has(roleId)).size;
+    return {
+      id: roleId,
+      name: role.name,
+      rank: definition.rank,
+      permissions: definition.permissions,
+      memberCount,
+    };
+  }).filter(Boolean).sort((a, b) => b.rank - a.rank);
+  res.json({ roles });
+});
+
+app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) => {
+  const guildId = req.staff.guild.id;
+  const settings = Object.fromEntries(db.prepare(
+    "SELECT key, value FROM guild_settings WHERE guild_id = ?",
+  ).all(guildId).map((setting) => [setting.key, setting.value]));
+  const staffRoleIds = new Set([
+    ...Object.keys(configuredRoles()),
+    ...db.prepare("SELECT role_id FROM role_permissions WHERE guild_id = ?").all(guildId).map((row) => row.role_id),
+  ]);
+  const moderationCount = db.prepare("SELECT COUNT(*) AS count FROM moderation_actions WHERE guild_id = ?").get(guildId).count;
+  const activityCount = db.prepare("SELECT COUNT(*) AS count FROM activity_events WHERE guild_id = ?").get(guildId).count;
+  res.json({
+    name: req.staff.guild.name,
+    members: req.staff.guild.memberCount,
+    botConnected: client.isReady(),
+    logChannelConfigured: Boolean(settings.log_channel_id),
+    welcomeConfigured: Boolean(settings.welcome_channel_id && settings.welcome_message
+      && settings.welcome_enabled !== "false"),
+    farewellConfigured: Boolean(settings.farewell_channel_id && settings.farewell_message
+      && settings.farewell_enabled === "true"),
+    joinLeaveLogsEnabled: settings.join_leave_logs_enabled !== "false",
+    autoRoleConfigured: Boolean(settings.auto_role_enabled === "true" && settings.auto_role_id),
+    antiSpamEnabled: settings.anti_spam_enabled === "true",
+    honeypotConfigured: Boolean(settings.honeypot_enabled !== "false"
+      && settings.honeypot_channel_id && settings.honeypot_message),
+    pendingAnnouncements: db.prepare(
+      "SELECT COUNT(*) AS count FROM scheduled_announcements WHERE guild_id = ? AND status = 'pending'",
+    ).get(guildId).count,
+    ticketCategoryConfigured: Boolean(settings.ticket_category_id),
+    staffRoles: [...staffRoleIds].filter((roleId) => req.staff.guild.roles.cache.has(roleId)).length,
+    openTickets: db.prepare("SELECT COUNT(*) AS count FROM tickets WHERE guild_id = ? AND status = 'open'").get(guildId).count,
+    auditEntries: moderationCount + activityCount,
+    channels: req.staff.guild.channels.cache.size,
+  });
+});
+
+app.get("/api/admin/channels", authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const channels = await req.staff.guild.channels.fetch();
+  const textTypes = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);
+  const textChannels = [...channels.values()]
+    .filter((channel) => channel && textTypes.has(channel.type)
+      && channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages))
+    .map((channel) => ({ id: channel.id, name: channel.name, position: channel.position }))
+    .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "pt-BR"));
+  const categories = [...channels.values()]
+    .filter((channel) => channel && channel.type === ChannelType.GuildCategory)
+    .map((channel) => ({ id: channel.id, name: channel.name, position: channel.position }))
+    .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name, "pt-BR"));
+  res.json({
+    textChannels,
+    categories,
+    canManageChannels: req.staff.guild.members.me.permissions.has(PermissionFlagsBits.ManageChannels),
+  });
+}));
+
+app.get("/api/admin/automation-options", authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const [roles] = await Promise.all([req.staff.guild.roles.fetch()]);
+  const assignableRoles = [...roles.values()]
+    .filter(isSafeAutoRole)
+    .map((role) => ({ id: role.id, name: role.name, position: role.position }))
+    .sort((a, b) => b.position - a.position || a.name.localeCompare(b.name, "pt-BR"));
+  res.json({
+    assignableRoles,
+    canManageRoles: Boolean(req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)),
+  });
+}));
+
+app.get("/api/admin/audit.csv", authenticateStaff("settings.manage"), (req, res) => {
+  const { from, to } = getAuditDateRange(
+    typeof req.query.from === "string" ? req.query.from : "",
+    typeof req.query.to === "string" ? req.query.to : "",
+  );
+  const guildId = req.staff.guild.id;
+  const rows = db.prepare(`
+    SELECT * FROM (
+      SELECT 'moderation' AS source, id, actor_tag, target_tag, target_id, action, reason, created_at
+      FROM moderation_actions WHERE guild_id = ? AND date(created_at) BETWEEN ? AND ?
+      UNION ALL
+      SELECT 'activity' AS source, id, actor_tag, target_tag, target_id, action, reason, created_at
+      FROM activity_events WHERE guild_id = ? AND date(created_at) BETWEEN ? AND ?
+    ) ORDER BY created_at DESC LIMIT 5001
+  `).all(guildId, from, to, guildId, from, to);
+  if (rows.length > 5000) {
+    return res.status(413).json({ error: "A exportação excede 5.000 registros. Reduza o intervalo de datas." });
+  }
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="ninex-auditoria-${from}-a-${to}.csv"`);
+  res.setHeader("Cache-Control", "no-store");
+  res.send(`\uFEFF${auditCsv(rows)}`);
+});
+
+function saveRolePermissions(guild, actorId, actorTag, role, rank, permissions) {
+  persistRolePermissions(db, recordActivity, {
+    guildId: guild.id,
+    roleId: role.id,
+    roleName: role.name,
+    rank,
+    permissions,
+    actorId,
+    actorTag,
+  });
+  notifyRoleAccessChanged(role.id);
+  events.emit("update", { type: "roles", roleId: role.id });
+}
+
+app.post("/api/roles", mutating, authenticateStaff("roles.manage"), asyncRoute(async (req, res) => {
+  const roleId = typeof req.body.roleId === "string" ? req.body.roleId.trim() : "";
+  if (!/^\d{17,20}$/.test(roleId) || roleId === req.staff.guild.id) {
+    return res.status(400).json({ error: "Informe um ID válido de cargo deste servidor." });
+  }
+  if (roleId === process.env.SITE_OWNER_ROLE_ID?.trim()) {
+    return res.status(403).json({ error: "O cargo proprietário não pode ser reconfigurado." });
+  }
+
+  let role;
+  try {
+    role = await req.staff.guild.roles.fetch(roleId);
+  } catch (error) {
+    if (error.code === 10011) return res.status(404).json({ error: "Cargo não encontrado neste servidor." });
+    throw error;
+  }
+  if (!role) return res.status(404).json({ error: "Cargo não encontrado neste servidor." });
+  if (role.managed) return res.status(403).json({ error: "Cargos gerenciados por integrações não podem receber acesso ao painel." });
+  if (roleDefinition(roleId, db, req.staff.guild.id)) {
+    return res.status(409).json({ error: "Este cargo já está configurado. Edite-o na lista de cargos." });
+  }
+
+  const { permissions, rank } = req.body;
+  const validation = validateRolePermissions(permissions, rank, req.staff.access);
+  if (validation) return res.status(validation.status).json({ error: validation.error });
+  saveRolePermissions(req.staff.guild, req.staff.user.id, req.staff.user.tag, role, rank, permissions);
+  res.status(201).json({ ok: true });
+}));
+
+app.patch("/api/roles/:id", mutating, authenticateStaff("roles.manage"), (req, res) => {
+  const roleId = req.params.id;
+  const role = req.staff.guild.roles.cache.get(roleId);
+  if (!role) return res.status(404).json({ error: "Cargo não encontrado." });
+  const current = roleDefinition(roleId, db, req.staff.guild.id);
+  if (!current) return res.status(404).json({ error: "Cargo ainda não configurado. Adicione-o pelo ID antes de editar." });
+  if (current.rank >= req.staff.access.rank || role.managed || role.id === req.staff.guild.id) {
+    return res.status(403).json({ error: "Você não pode alterar este cargo por causa da hierarquia." });
+  }
+  const { permissions, rank } = req.body;
+  const validation = validateRolePermissions(permissions, rank, req.staff.access);
+  if (validation) return res.status(validation.status).json({ error: validation.error });
+  saveRolePermissions(req.staff.guild, req.staff.user.id, req.staff.user.tag, role, rank, permissions);
+  res.json({ ok: true });
+});
+
+app.get("/api/tickets", authenticateStaff("tickets.manage"), (req, res) => {
+  const status = req.query.status === "closed" ? "closed" : "open";
+  const tickets = db.prepare(`
+    SELECT id, channel_id, subject, requester_id, requester_tag, assignee_id, assignee_tag,
+      status, internal_note, created_at, updated_at, closed_at
+    FROM tickets WHERE guild_id = ? AND status = ? ORDER BY updated_at DESC LIMIT 100
+  `).all(req.staff.guild.id, status);
+  res.json({ tickets });
+});
+
+app.get("/api/tickets/:id", authenticateStaff("tickets.manage"), asyncRoute(async (req, res) => {
+  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+  if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
+  const notes = db.prepare(`
+    SELECT id, actor_tag, note, created_at FROM ticket_notes
+    WHERE ticket_id = ? ORDER BY id DESC LIMIT 50
+  `).all(ticket.id);
+  let messages = [];
+  let channelAvailable = false;
+  if (ticket.channel_id) {
+    const channel = await req.staff.guild.channels.fetch(ticket.channel_id).catch((error) => {
+      if (error.code === 10003) return null;
+      throw error;
+    });
+    if (channel?.isTextBased() && channel.messages) {
+      channelAvailable = true;
+      const history = await channel.messages.fetch({ limit: 50 });
+      messages = [...history.values()].reverse().map((message) => ({
+        author: message.author.globalName || message.author.username,
+        avatar: message.author.displayAvatarURL({ size: 64, extension: "png" }),
+        content: message.content.slice(0, 2000),
+        createdAt: message.createdAt,
+        attachments: [...message.attachments.values()].map((attachment) => attachment.name).filter(Boolean),
+      }));
+    }
+  }
+  res.json({ ticket, notes, messages, channelAvailable });
+}));
+
+app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asyncRoute(async (req, res) => {
+  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+  if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
+  const { operation, note } = req.body;
+  if (!["claim", "close", "reopen", "note"].includes(operation)) {
+    return res.status(400).json({ error: "Operação de atendimento inválida." });
+  }
+  if (operation === "claim" && ticket.status !== "open") return res.status(409).json({ error: "Reabra o atendimento antes de assumi-lo." });
+  if (operation === "claim" && ticket.assignee_id && ticket.assignee_id !== req.staff.user.id) {
+    return res.status(409).json({ error: `Este atendimento já está atribuído a ${ticket.assignee_tag}.` });
+  }
+  if (operation === "note" && (typeof note !== "string" || !note.trim() || note.trim().length > 2000)) {
+    return res.status(400).json({ error: "A nota deve ter entre 1 e 2.000 caracteres." });
+  }
+  if (operation === "close" || operation === "reopen") {
+    await updateTicketChannel(req.staff.guild, ticket, operation === "reopen" ? "open" : "closed");
+  }
+  const updateTicket = db.transaction(() => {
+    if (operation === "claim") db.prepare(
+      "UPDATE tickets SET assignee_id = ?, assignee_tag = ?, updated_at = datetime('now') WHERE id = ?",
+    ).run(req.staff.user.id, req.staff.user.tag, ticket.id);
+    else if (operation === "close") db.prepare(
+      "UPDATE tickets SET status = 'closed', closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+    ).run(ticket.id);
+    else if (operation === "reopen") db.prepare(
+      "UPDATE tickets SET status = 'open', closed_at = NULL, updated_at = datetime('now') WHERE id = ?",
+    ).run(ticket.id);
+    else {
+      db.prepare(
+        "INSERT INTO ticket_notes (ticket_id, actor_id, actor_tag, note) VALUES (?, ?, ?, ?)",
+      ).run(ticket.id, req.staff.user.id, req.staff.user.tag, note.trim());
+      db.prepare("UPDATE tickets SET updated_at = datetime('now') WHERE id = ?").run(ticket.id);
+    }
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: ticket.requester_id,
+      targetTag: `Atendimento #${ticket.id} · ${ticket.subject}`,
+      action: `ticket_${operation}`,
+      reason: operation === "note"
+        ? "Nota interna adicionada; conteúdo restrito ao atendimento."
+        : `Atendimento ${operation === "claim" ? "assumido" : operation === "close" ? "encerrado" : "reaberto"}.`,
+    });
+  });
+  updateTicket();
+  events.emit("update", { type: "ticket", id: ticket.id, operation });
+  res.json({ ok: true });
+}));
+
+app.get("/api/settings", authenticateStaff("settings.manage"), (req, res) => {
+  const settings = db.prepare("SELECT key, value, updated_at FROM guild_settings WHERE guild_id = ?")
+    .all(req.staff.guild.id);
+  res.json({
+    settings: Object.fromEntries(settings.map((setting) => [setting.key, setting.value])),
+    updatedAt: settings.reduce((latest, setting) => setting.updated_at > latest ? setting.updated_at : latest, ""),
+  });
+});
+
+app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const previous = Object.fromEntries(db.prepare(
+    "SELECT key, value FROM guild_settings WHERE guild_id = ?",
+  ).all(req.staff.guild.id).map((setting) => [setting.key, setting.value]));
+  const readField = (field, key) => {
+    if (!Object.prototype.hasOwnProperty.call(req.body, field)) return previous[key] || "";
+    return typeof req.body[field] === "string" ? req.body[field].trim() : null;
+  };
+  const readBoolean = (field, key, fallback) => {
+    if (!Object.prototype.hasOwnProperty.call(req.body, field)) return previous[key] || fallback;
+    return typeof req.body[field] === "boolean" ? String(req.body[field]) : null;
+  };
+  const readInteger = (field, key, fallback) => {
+    if (!Object.prototype.hasOwnProperty.call(req.body, field)) return Number(previous[key] || fallback);
+    return Number.isSafeInteger(req.body[field]) ? req.body[field] : null;
+  };
+  const submitted = (field) => Object.prototype.hasOwnProperty.call(req.body, field);
+  const logChannelId = readField("logChannelId", "log_channel_id");
+  const welcomeChannelId = readField("welcomeChannelId", "welcome_channel_id");
+  const ticketCategoryId = readField("ticketCategoryId", "ticket_category_id");
+  const welcomeMessage = readField("welcomeMessage", "welcome_message");
+  const welcomeEnabled = readBoolean("welcomeEnabled", "welcome_enabled", "true");
+  const farewellChannelId = readField("farewellChannelId", "farewell_channel_id");
+  const farewellMessage = readField("farewellMessage", "farewell_message");
+  const farewellEnabled = readBoolean("farewellEnabled", "farewell_enabled", "false");
+  const joinLeaveLogsEnabled = readBoolean("joinLeaveLogsEnabled", "join_leave_logs_enabled", "true");
+  const autoRoleId = readField("autoRoleId", "auto_role_id");
+  const autoRoleEnabled = readBoolean("autoRoleEnabled", "auto_role_enabled", "false");
+  const antiSpamEnabled = readBoolean("antiSpamEnabled", "anti_spam_enabled", "false");
+  const antiSpamMaxMessages = readInteger("antiSpamMaxMessages", "anti_spam_max_messages", 6);
+  const antiSpamWindowSeconds = readInteger("antiSpamWindowSeconds", "anti_spam_window_seconds", 5);
+  const antiSpamTimeoutMinutes = readInteger("antiSpamTimeoutMinutes", "anti_spam_timeout_minutes", 5);
+  const honeypotChannelId = readField("honeypotChannelId", "honeypot_channel_id");
+  const honeypotMessage = readField("honeypotMessage", "honeypot_message");
+  const honeypotEnabled = readBoolean("honeypotEnabled", "honeypot_enabled", "false");
+  const textValues = [
+    logChannelId, welcomeChannelId, ticketCategoryId, welcomeMessage, farewellChannelId,
+    farewellMessage, autoRoleId, honeypotChannelId, honeypotMessage,
+  ];
+  const booleanValues = [
+    welcomeEnabled, farewellEnabled, joinLeaveLogsEnabled, autoRoleEnabled, antiSpamEnabled, honeypotEnabled,
+  ];
+  if (textValues.includes(null) || booleanValues.includes(null)
+    || [antiSpamMaxMessages, antiSpamWindowSeconds, antiSpamTimeoutMinutes].includes(null)) {
+    return res.status(400).json({ error: "Os valores enviados para as configurações são inválidos." });
+  }
+  for (const [field, channelId] of [
+    ["logChannelId", logChannelId],
+    ["welcomeChannelId", welcomeChannelId],
+    ["farewellChannelId", farewellChannelId],
+    ["honeypotChannelId", honeypotChannelId],
+    ["ticketCategoryId", ticketCategoryId],
+  ]) {
+    if (submitted(field) && channelId && !/^\d{17,20}$/.test(channelId)) {
+      return res.status(400).json({ error: "Informe IDs de canal Discord válidos." });
+    }
+  }
+  if (welcomeMessage.length > 500 || farewellMessage.length > 500 || honeypotMessage.length > 2000) {
+    return res.status(400).json({ error: "As mensagens de boas-vindas e despedida aceitam até 500 caracteres; o aviso do honeypot, até 2.000." });
+  }
+  if (antiSpamMaxMessages < 3 || antiSpamMaxMessages > 30
+    || antiSpamWindowSeconds < 2 || antiSpamWindowSeconds > 60
+    || antiSpamTimeoutMinutes < 1 || antiSpamTimeoutMinutes > 40320) {
+    return res.status(400).json({ error: "Os limites anti-spam devem estar entre 3–30 mensagens, 2–60 segundos e 1–40.320 minutos." });
+  }
+  if (autoRoleId && !/^\d{17,20}$/.test(autoRoleId)) {
+    return res.status(400).json({ error: "Informe um ID de cargo Discord válido para o cargo automático." });
+  }
+  if (autoRoleEnabled === "true" && !autoRoleId) {
+    return res.status(400).json({ error: "Selecione um cargo antes de ativar a atribuição automática." });
+  }
+  if (autoRoleId && (submitted("autoRoleId") || submitted("autoRoleEnabled"))) {
+    const role = await req.staff.guild.roles.fetch(autoRoleId).catch(() => null);
+    if (!isSafeAutoRole(role)
+      || !req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ManageRoles)) {
+      return res.status(400).json({ error: "Esse cargo é gerenciado, possui permissões elevadas ou não pode ser atribuído pelo bot." });
+    }
+  }
+  if (honeypotEnabled === "true" && (!honeypotChannelId || !honeypotMessage)) {
+    return res.status(400).json({ error: "Configure o canal e o aviso do honeypot antes de ativá-lo." });
+  }
+  const channelCache = new Map();
+  for (const [field, channelId, label] of [
+    ["logChannelId", logChannelId, "logs"],
+    ["welcomeChannelId", welcomeChannelId, "boas-vindas"],
+    ["farewellChannelId", farewellChannelId, "despedida"],
+    ["honeypotChannelId", honeypotChannelId, "honeypot"],
+  ]) {
+    if (!submitted(field)) continue;
+    if (!channelId) continue;
+    let channel = channelCache.get(channelId);
+    if (!channelCache.has(channelId)) {
+      channel = await req.staff.guild.channels.fetch(channelId).catch(() => null);
+      channelCache.set(channelId, channel);
+    }
+    if (!channel?.isTextBased() || typeof channel.send !== "function" || channel.guildId !== req.staff.guild.id) {
+      return res.status(400).json({ error: `O canal de ${label} não existe ou não aceita mensagens neste servidor.` });
+    }
+    const permissions = channel.permissionsFor(client.user);
+    const requiredPermissions = label === "honeypot" && honeypotEnabled !== "true"
+      ? 0n
+      : label === "honeypot"
+        ? PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory
+          | PermissionFlagsBits.SendMessages | PermissionFlagsBits.ManageMessages
+        : PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages;
+    if (requiredPermissions && !permissions?.has(requiredPermissions)) {
+      return res.status(400).json({ error: `O bot precisa de permissões de leitura e envio no canal de ${label}.` });
+    }
+  }
+  if (honeypotEnabled === "true"
+    && !req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
+    return res.status(400).json({ error: "O bot precisa da permissão Moderar Membros para ativar o honeypot." });
+  }
+  if (submitted("ticketCategoryId") && ticketCategoryId) {
+    const category = await req.staff.guild.channels.fetch(ticketCategoryId).catch(() => null);
+    if (!category || category.guildId !== req.staff.guild.id || category.type !== ChannelType.GuildCategory) {
+      return res.status(400).json({ error: "A categoria de tickets deve ser uma categoria existente neste servidor." });
+    }
+    if (!req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
+      return res.status(400).json({ error: "O bot precisa da permissão Gerenciar Canais para criar tickets nesta categoria." });
+    }
+  }
+  const updateSetting = db.prepare(`
+    INSERT INTO guild_settings (guild_id, key, value, updated_by)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(guild_id, key) DO UPDATE SET
+      value = excluded.value, updated_by = excluded.updated_by, updated_at = datetime('now')
+  `);
+  const updateSettings = db.transaction(() => {
+    for (const [field, key, value] of [
+      ["logChannelId", "log_channel_id", logChannelId],
+      ["welcomeChannelId", "welcome_channel_id", welcomeChannelId],
+      ["welcomeMessage", "welcome_message", welcomeMessage],
+      ["welcomeEnabled", "welcome_enabled", welcomeEnabled],
+      ["ticketCategoryId", "ticket_category_id", ticketCategoryId],
+      ["farewellChannelId", "farewell_channel_id", farewellChannelId],
+      ["farewellMessage", "farewell_message", farewellMessage],
+      ["farewellEnabled", "farewell_enabled", farewellEnabled],
+      ["joinLeaveLogsEnabled", "join_leave_logs_enabled", joinLeaveLogsEnabled],
+      ["autoRoleId", "auto_role_id", autoRoleId],
+      ["autoRoleEnabled", "auto_role_enabled", autoRoleEnabled],
+      ["antiSpamEnabled", "anti_spam_enabled", antiSpamEnabled],
+      ["antiSpamMaxMessages", "anti_spam_max_messages", String(antiSpamMaxMessages)],
+      ["antiSpamWindowSeconds", "anti_spam_window_seconds", String(antiSpamWindowSeconds)],
+      ["antiSpamTimeoutMinutes", "anti_spam_timeout_minutes", String(antiSpamTimeoutMinutes)],
+      ["honeypotChannelId", "honeypot_channel_id", honeypotChannelId],
+      ["honeypotMessage", "honeypot_message", honeypotMessage],
+      ["honeypotEnabled", "honeypot_enabled", honeypotEnabled],
+    ]) {
+      if (submitted(field)) updateSetting.run(req.staff.guild.id, key, value, req.staff.user.id);
+    }
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: req.staff.guild.id,
+      targetTag: req.staff.guild.name,
+      action: "server_settings_change",
+      reason: `Boas-vindas: ${welcomeEnabled === "true" && welcomeChannelId ? "ativas" : "desativadas"} · Despedida: ${farewellEnabled === "true" && farewellChannelId ? "ativa" : "desativada"} · Auto cargo: ${autoRoleEnabled === "true" && autoRoleId ? "ativo" : "desativado"} · Anti-spam: ${antiSpamEnabled} · Honeypot: ${honeypotEnabled}`,
+    });
+  });
+  updateSettings();
+  events.emit("update", { type: "settings" });
+  if (submitted("honeypotEnabled") || submitted("honeypotChannelId") || submitted("honeypotMessage")) {
+    events.emit("update", { type: "honeypot-settings" });
+  }
+  res.json({ ok: true });
+}));
+
+app.get("/api/announcements", authenticateStaff("settings.manage"), (req, res) => {
+  const announcements = db.prepare(`
+    SELECT id, channel_id, content, send_at, status, created_at, sent_at, error
+    FROM scheduled_announcements
+    WHERE guild_id = ?
+    ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'sending' THEN 1 ELSE 2 END, send_at, id DESC
+    LIMIT 50
+  `).all(req.staff.guild.id);
+  res.json({ announcements });
+});
+
+app.post("/api/announcements", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const channelId = typeof req.body.channelId === "string" ? req.body.channelId.trim() : "";
+  const content = typeof req.body.content === "string" ? req.body.content.trim() : "";
+  const sendAtValue = typeof req.body.sendAt === "string" ? req.body.sendAt : "";
+  const sendAtTimestamp = Date.parse(sendAtValue);
+  if (!/^\d{17,20}$/.test(channelId) || !content || content.length > 2000
+    || !Number.isFinite(sendAtTimestamp)) {
+    return res.status(400).json({ error: "Informe canal, mensagem de até 2.000 caracteres e horário válido." });
+  }
+  const sendAt = new Date(sendAtTimestamp).toISOString();
+  const delay = sendAtTimestamp - Date.now();
+  if (delay < 60_000 || delay > 90 * 24 * 60 * 60 * 1000) {
+    return res.status(400).json({ error: "Agende o anúncio entre 1 minuto e 90 dias a partir de agora." });
+  }
+  const channel = await req.staff.guild.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased() || typeof channel.send !== "function" || channel.guildId !== req.staff.guild.id) {
+    return res.status(400).json({ error: "Selecione um canal de texto deste servidor." });
+  }
+  if (!channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages)) {
+    return res.status(400).json({ error: "O bot precisa de permissões de leitura e envio no canal escolhido." });
+  }
+  const createAnnouncement = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO scheduled_announcements (guild_id, channel_id, content, send_at, created_by)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(req.staff.guild.id, channelId, content, sendAt, req.staff.user.id);
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: channelId,
+      targetTag: `Canal #${channel.name}`,
+      action: "announcement_scheduled",
+      reason: `Anúncio #${result.lastInsertRowid} agendado para ${sendAt}.`,
+    });
+    return Number(result.lastInsertRowid);
+  });
+  const id = createAnnouncement();
+  events.emit("update", { type: "announcements", id, status: "pending" });
+  res.status(201).json({ ok: true, id });
+}));
+
+app.delete("/api/announcements/:id", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: "ID de anúncio inválido." });
+  const announcement = db.prepare(
+    "SELECT id, status, channel_id FROM scheduled_announcements WHERE id = ? AND guild_id = ?",
+  ).get(id, req.staff.guild.id);
+  if (!announcement) return res.status(404).json({ error: "Anúncio agendado não encontrado." });
+  if (announcement.status !== "pending") {
+    return res.status(409).json({ error: "Somente anúncios pendentes podem ser cancelados." });
+  }
+  db.prepare(`
+    UPDATE scheduled_announcements SET status = 'cancelled'
+    WHERE id = ? AND guild_id = ? AND status = 'pending'
+  `).run(id, req.staff.guild.id);
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: announcement.channel_id,
+    targetTag: `Anúncio #${id}`,
+    action: "announcement_cancelled",
+    reason: "Anúncio agendado cancelado.",
+  });
+  events.emit("update", { type: "announcements", id, status: "cancelled" });
+  res.json({ ok: true });
+});
+
+app.post("/api/automations/preview", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const { kind } = req.body;
+  const channelId = typeof req.body.channelId === "string" ? req.body.channelId.trim() : "";
+  const template = typeof req.body.content === "string" ? req.body.content.trim() : "";
+  if (!["welcome", "farewell", "honeypot"].includes(kind)
+    || !/^\d{17,20}$/.test(channelId) || !template || template.length > 1900) {
+    return res.status(400).json({ error: "Informe uma automação, canal e mensagem válida para a prévia." });
+  }
+  const channel = await req.staff.guild.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased() || typeof channel.send !== "function" || channel.guildId !== req.staff.guild.id
+    || !channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages)) {
+    return res.status(400).json({ error: "O canal selecionado não está disponível para envio pelo bot." });
+  }
+  const preview = template
+    .replaceAll("{user}", "@novo_membro")
+    .replaceAll("{username}", "Novo membro")
+    .replaceAll("{server}", req.staff.guild.name);
+  await channel.send({ content: `**Prévia · ${kind}**\n${preview}`, allowedMentions: { parse: [] } });
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: channelId,
+    targetTag: `Canal #${channel.name}`,
+    action: "automation_preview",
+    reason: `Prévia da automação ${kind} enviada.`,
+  });
+  res.status(201).json({ ok: true });
+}));
+
+app.post("/internal/moderation", asyncRoute(async (req, res) => {
+  const provided = req.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
+  const expected = process.env.BOT_API_KEY || "";
+  if (!expected || provided.length !== expected.length
+    || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) {
+    return res.status(401).json({ error: "Credencial interna inválida." });
+  }
+  const { actorId, action, targetId, reason, durationMs } = req.body;
+  const guild = await client.guilds.fetch(GUILD_ID);
+  const actor = await guild.members.fetch({ user: actorId, force: true });
+  const actorAccess = getActorAccess(actor, db, guild.id);
+  if (!actorAccess.roleIds.length) return res.status(403).json({ error: "Responsável sem cargo autorizado." });
+  const result = await applyModeration({ guild, actor, actorAccess, action, targetId, reason, durationMs });
+  events.emit("update", { type: "moderation", action, targetId });
+  res.status(201).json(result);
+}));
+
+app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));
+app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));
+app.use("/internal", (_req, res) => res.status(404).json({ error: "Rota interna não encontrada." }));
+app.use(express.static(path.join(__dirname, "..", "public"), { index: "index.html", maxAge: "1h" }));
+app.get("/{*path}", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html")));
+app.use((error, _req, res, _next) => {
+  if (res.headersSent) return;
+  apiError(res, error);
+});
+
+setInterval(() => {
+  db.prepare("DELETE FROM sessions WHERE expires_at <= ?").run(Date.now());
+}, 60 * 60 * 1000).unref();
+setInterval(() => {
+  for (const [userId, entry] of verifiedMembers) {
+    if (entry.expiresAt <= Date.now()) verifiedMembers.delete(userId);
+  }
+}, 60 * 1000).unref();
+
+app.listen(PORT, () => {
+  console.log(`Painel de moderação disponível em ${PUBLIC_URL}`);
+  if (!isDiscordConfigured()) console.warn("Configure as variáveis Discord e SESSION_SECRET para habilitar o login.");
+});
