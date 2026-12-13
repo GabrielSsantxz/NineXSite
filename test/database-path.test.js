@@ -12,18 +12,13 @@ test("usa o Volume Railway como armazenamento padrão do SQLite", () => {
   );
 });
 
-test("falha no Railway quando não há caminho de banco configurado", () => {
+test("falha no Railway quando o Volume não está conectado, mesmo com DATABASE_PATH", () => {
   assert.throws(
-    () => getDatabasePath({ RAILWAY_PROJECT_ID: "project" }),
+    () => getDatabasePath({
+      RAILWAY_PROJECT_ID: "project",
+      DATABASE_PATH: "/data/moderation.sqlite",
+    }),
     /Volume persistente/,
-  );
-});
-
-test("aceita caminho absoluto no volume quando o Railway não fornece o mount path", () => {
-  const databasePath = "/data/moderation.sqlite";
-  assert.equal(
-    getDatabasePath({ RAILWAY_PROJECT_ID: "project", DATABASE_PATH: databasePath }),
-    path.resolve(databasePath),
   );
 });
 
