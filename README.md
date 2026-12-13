@@ -24,7 +24,7 @@ Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL`
 ## Deploy no Railway
 
 1. Envie o projeto para um repositório GitHub e crie um projeto Railway usando esse repositório. O Railway detecta o `package.json`; use `npm start` como comando de inicialização. O servidor já escuta a porta fornecida pela variável `PORT`.
-2. Adicione um **Volume** ao serviço e monte-o em `/data`. O banco usa `RAILWAY_VOLUME_MOUNT_PATH` e grava `moderation.sqlite` nesse volume. Se definir `DATABASE_PATH`, ele precisa apontar para um arquivo dentro de `/data`.
+2. Adicione um **Volume** ao serviço e monte-o em `/data`. Configure `DATABASE_PATH=/data/moderation.sqlite` para manter o SQLite no volume. Se a Railway fornecer `RAILWAY_VOLUME_MOUNT_PATH`, o caminho configurado também será validado para garantir que permaneça dentro do volume.
 3. Gere um domínio público para o serviço e configure estas variáveis em **Variables** no Railway:
    - `NODE_ENV=production`
    - `TRUST_PROXY=1`
@@ -38,7 +38,7 @@ Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL`
 
 Não envie o `.env` ao repositório. Configure segredos diretamente nas variáveis do serviço Railway. Consulte a documentação oficial de [Volumes](https://docs.railway.com/volumes) para criar e montar o armazenamento persistente.
 
-O painel não inicia na Railway sem um Volume persistente, para evitar que cargos, permissões e demais dados sejam gravados no disco temporário e desapareçam após um redeploy.
+O painel não inicia na Railway sem um `DATABASE_PATH` absoluto configurado. Aponte-o para dentro do Volume persistente para evitar que cargos, permissões e demais dados sejam gravados no disco temporário e desapareçam após um redeploy.
 
 ## Segurança e operação
 

@@ -7,8 +7,11 @@ function getDatabasePath(environment = process.env) {
     || environment.RAILWAY_PROJECT_ID
     || environment.RAILWAY_SERVICE_ID,
   );
-  if (isRailway && !volumePath) {
-    throw new Error("Anexe um Volume persistente ao serviço Railway antes de iniciar o NineX.");
+  if (isRailway && !volumePath && !environment.DATABASE_PATH) {
+    throw new Error("Anexe um Volume persistente e configure DATABASE_PATH no serviço Railway.");
+  }
+  if (isRailway && !volumePath && !path.isAbsolute(environment.DATABASE_PATH)) {
+    throw new Error("DATABASE_PATH precisa ser absoluto e apontar para o Volume Railway.");
   }
 
   const volumeRoot = volumePath ? path.resolve(volumePath) : null;
