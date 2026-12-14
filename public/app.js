@@ -843,14 +843,9 @@ function ticketQueueItem(ticket, categories, selected) {
   </button>`;
 }
 
-function ticketChatMarkup(detail, settings, loadError = "") {
-  if (loadError) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("alert")}</span><strong>Não foi possível carregar a conversa</strong><p>${escapeHtml(loadError)}</p></div>`;
-  if (!detail) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("ticket")}</span><strong>Selecione um atendimento</strong><p>As mensagens e ferramentas da equipe aparecerão aqui.</p></div>`;
-
-  const { ticket, messages, notes, channelAvailable, transcriptExpired } = detail;
-  const closed = ticket.status === "closed";
-  const closing = !closed && ticket.conversation_status === "resolved";
-  const history = messages.length
+function ticketChatHistoryMarkup(detail) {
+  const { ticket, messages, channelAvailable, transcriptExpired } = detail;
+  return messages.length
     ? messages.map((message) => `<div class="report-chat-row ${message.authorId === state.user.id ? "own" : ""}">
       <span class="report-chat-avatar ${message.authorId === state.user.id ? "staff" : "reporter"}">${escapeHtml(String(message.author || "?").slice(0, 2).toUpperCase())}</span>
       <article class="report-message"><header><strong>${escapeHtml(message.author || "Membro")}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === state.user.id ? "Você" : escapeHtml(message.authorId || "Discord")}</span></strong><time>${formatDate(message.createdAt)}</time></header>
@@ -859,6 +854,15 @@ function ticketChatMarkup(detail, settings, loadError = "") {
       </article>
     </div>`).join("")
     : `<div class="ticket-chat-empty ticket-chat-empty-inline"><strong>${transcriptExpired ? "A transcrição expirou" : channelAvailable ? "Conversa iniciada" : "Canal indisponível"}</strong><p>${transcriptExpired ? "O canal original ainda pode estar disponível no Discord." : channelAvailable ? "Envie uma mensagem para começar a conversa." : "O canal do Discord foi removido ou não está mais disponível."}</p></div>`;
+}
+
+function ticketChatMarkup(detail, settings, loadError = "") {
+  if (loadError) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("alert")}</span><strong>Não foi possível carregar a conversa</strong><p>${escapeHtml(loadError)}</p></div>`;
+  if (!detail) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("ticket")}</span><strong>Selecione um atendimento</strong><p>As mensagens e ferramentas da equipe aparecerão aqui.</p></div>`;
+
+  const { ticket, messages, notes } = detail;
+  const closed = ticket.status === "closed";
+  const closing = !closed && ticket.conversation_status === "resolved";
   const macros = (settings?.macros || []).map((macro) => `<button class="button small" type="button" data-ticket-macro="${macro.id}">${escapeHtml(macro.name)}</button>`).join("");
   const category = settings?.categories?.find((item) => item.id === ticket.category)?.name || ticket.category;
   const discordUrl = ticket.channel_id ? `https://discord.com/channels/${state.guild.id}/${ticket.channel_id}` : "";
@@ -879,7 +883,7 @@ function ticketChatMarkup(detail, settings, loadError = "") {
     ${!closed && !closing ? `<label>Prioridade<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Estado<select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Categoria<select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${(settings?.categories || []).map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>` : `<span class="subtle-copy">${closing ? `${ticket.rating_message_id ? "Avaliação enviada por DM" : "DM de avaliação indisponível"} · fechamento em ${formatDate(ticket.rating_deadline)}` : ticket.rating ? `Avaliação do membro: ${ticket.rating}/5` : "Atendimento encerrado"}</span>`}
     ${ticket.assignee_tag ? `<span class="subtle-copy ticket-chat-assignee">Responsável: ${escapeHtml(ticket.assignee_tag)}</span>` : ""}
   </div>
-  <div class="ticket-chat-messages" id="ticket-chat-messages">${history}</div>
+  <div class="ticket-chat-messages" id="ticket-chat-messages">${ticketChatHistoryMarkup(detail)}</div>
   ${internalNotes}
   ${closed
     ? `<div class="report-closed-note">${transcriptExpired ? "A transcrição expirou conforme a retenção configurada." : "Atendimento encerrado. Reabra para continuar respondendo."}</div>`
@@ -982,13 +986,62 @@ function bindTicketChat(detail, settings) {
       for (const file of selectedFiles) payload.append("attachments", file);
       await api(`/api/tickets/${ticket.id}/reply`, { method: "POST", body: payload });
       toast("Resposta enviada ao membro e ao Discord.");
+      textarea.value = "";
+      selectedFiles = [];
+      renderFiles();
       state.selectedTicketId = ticket.id;
-      renderTickets();
+      try {
+        await refreshTicketConversation(ticket.id);
+      } catch (error) {
+        console.error("Resposta enviada, mas não foi possível atualizar a conversa:", error);
+        toast("Resposta enviada. A conversa será atualizada quando sincronizar.", "error");
+      }
+      button.disabled = false;
     } catch (error) {
       button.disabled = false;
       toast(error.message, "error");
     }
   });
+}
+
+async function refreshTicketConversation(ticketId) {
+  const query = new URLSearchParams({ status: state.ticketStatus });
+  if (state.ticketCategory) query.set("category", state.ticketCategory);
+  if (state.ticketPriority) query.set("priority", state.ticketPriority);
+  const [detail, data] = await Promise.all([
+    api(`/api/tickets/${ticketId}`),
+    api(`/api/tickets?${query}`),
+  ]);
+  if (state.page !== "tickets" || Number(state.selectedTicketId) !== Number(ticketId)) return;
+
+  const messages = document.querySelector("#ticket-chat-messages");
+  if (messages) {
+    const wasAtBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
+    messages.innerHTML = ticketChatHistoryMarkup(detail);
+    if (wasAtBottom) messages.scrollTop = messages.scrollHeight;
+  }
+
+  const ticket = detail.ticket;
+  const statusBadge = document.querySelector(".ticket-chat-header-actions .badge");
+  if (statusBadge) {
+    statusBadge.textContent = ticketStatusLabel(ticket);
+    statusBadge.className = `badge ${ticket.status === "closed" ? "" : ticket.conversation_status === "resolved" || ticket.conversation_status === "waiting_staff" ? "amber" : "green"}`;
+  }
+  const stateSelect = document.querySelector(`[data-ticket-state="${ticketId}"]`);
+  if (stateSelect) stateSelect.value = ticket.conversation_status;
+
+  const queue = document.querySelector(".ticket-queue-list");
+  if (queue) {
+    const scrollTop = queue.scrollTop;
+    queue.innerHTML = data.tickets.map((item) => ticketQueueItem(
+      item, data.categories, Number(item.id) === Number(state.selectedTicketId),
+    )).join("") || emptyState("Fila vazia", "Nenhum atendimento encontrado.", "ticket");
+    queue.scrollTop = scrollTop;
+    queue.querySelectorAll("[data-ticket-select]").forEach((button) => button.addEventListener("click", () => {
+      state.selectedTicketId = Number(button.dataset.ticketSelect);
+      renderTickets();
+    }));
+  }
 }
 
 async function renderTickets() {
@@ -2786,7 +2839,16 @@ async function start() {
       if (["dashboard", "statistics"].includes(state.page) && update.type !== "presence") {
         refreshStatsPage(true);
       }
-      if (state.page === "tickets" && update.type === "ticket") renderTickets();
+      if (state.page === "tickets" && update.type === "ticket") {
+        if (["message", "reply"].includes(update.operation)
+          && Number(update.id) === Number(state.selectedTicketId)) {
+          refreshTicketConversation(update.id).catch((error) => {
+            console.error("Não foi possível atualizar a conversa do atendimento:", error);
+          });
+        } else {
+          renderTickets();
+        }
+      }
       if (update.type === "appeal" && update.action === "assignment" && update.assigneeId === state.user.id) {
         toast(`A apelação #${update.id} foi atribuída a você.`);
       }
