@@ -13,9 +13,33 @@ const KNOWN_PERMISSIONS = [
   "staff.read",
   "roles.manage",
   "settings.manage",
+  "streams.view",
+  "streams.create",
+  "streams.manage",
+  "streams.moderate",
+  "streams.settings",
 ];
 
 const SITE_OWNER_RANK = Number.MAX_SAFE_INTEGER;
+const STREAM_PERMISSIONS = [
+  "streams.view",
+  "streams.create",
+  "streams.manage",
+  "streams.moderate",
+  "streams.settings",
+];
+
+function effectivePermissions(permissions) {
+  const effective = new Set(permissions);
+  if (effective.has("settings.manage")) {
+    STREAM_PERMISSIONS.forEach((permission) => effective.add(permission));
+  }
+  if (effective.has("streams.manage")) effective.add("streams.moderate");
+  if (STREAM_PERMISSIONS.slice(1).some((permission) => effective.has(permission))) {
+    effective.add("streams.view");
+  }
+  return [...effective];
+}
 
 function configuredRoles() {
   try {
@@ -66,7 +90,7 @@ function roleDefinition(roleId, db, guildId) {
   return {
     id: roleId,
     rank,
-    permissions,
+    permissions: permissions.includes("*") ? permissions : effectivePermissions(permissions),
     siteAccess: override ? Boolean(override.site_access) : permissions.includes("*") || permissions.includes("site.access"),
   };
 }

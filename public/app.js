@@ -44,8 +44,8 @@ const navGroups = [
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
   { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"]] },
-  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", null]] },
-  { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "settings.manage"]] },
+  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
+  { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
   { heading: "SISTEMA", links: [["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
 ];
@@ -87,6 +87,11 @@ const permissionNames = {
   "staff.read": "Consultar equipe",
   "roles.manage": "Gerenciar permissões",
   "settings.manage": "Gerenciar configurações",
+  "streams.view": "Ver salas e participantes",
+  "streams.create": "Criar salas",
+  "streams.manage": "Entrar como administrador nas salas",
+  "streams.moderate": "Remover participantes e encerrar salas",
+  "streams.settings": "Alterar configurações globais das salas",
 };
 
 const state = {
@@ -707,11 +712,13 @@ async function renderRoles() {
 function openRoleModal(role) {
   const isNewRole = !role;
   const roleData = role || { id: "", name: "novo cargo", rank: 0, permissions: ["site.access"] };
-  const permissionChecks = Object.entries(permissionNames).map(([key, label]) => `<label class="permission-option"><input type="checkbox" name="permission" value="${key}" ${roleData.permissions.includes("*") || roleData.permissions.includes(key) ? "checked" : ""}>${escapeHtml(label)}</label>`).join("");
+  const permissionChecks = (entries) => entries.map(([key, label]) => `<label class="permission-option"><input type="checkbox" name="permission" value="${key}" ${roleData.permissions.includes("*") || roleData.permissions.includes(key) ? "checked" : ""}>${escapeHtml(label)}</label>`).join("");
+  const generalPermissions = Object.entries(permissionNames).filter(([key]) => !key.startsWith("streams."));
+  const streamPermissions = Object.entries(permissionNames).filter(([key]) => key.startsWith("streams."));
   const roleIdField = isNewRole
     ? '<div class="field"><label for="role-id">ID do cargo Discord</label><input class="input" id="role-id" name="roleId" type="text" inputmode="numeric" minlength="17" maxlength="20" pattern="[0-9]{17,20}" autocomplete="off" placeholder="Ex.: 123456789012345678" required><small>Copie o ID do cargo no Discord com o Modo Desenvolvedor ativado.</small></div>'
     : "";
-  showModal(`<div class="modal-head"><div><h2>${isNewRole ? "Adicionar cargo por ID" : `Editar ${escapeHtml(roleData.name)}`}</h2><p>Defina o acesso ao painel e as áreas disponíveis. O cargo não poderá receber autoridade igual ou maior que a sua.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="role-form">${roleIdField}<div class="field"><label for="role-rank">Nível hierárquico</label><input class="input" id="role-rank" name="rank" type="number" min="0" max="${Math.max(0, state.user.rank - 1)}" value="${roleData.rank}" required></div><div class="role-permission-list">${permissionChecks}</div><div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">${isNewRole ? "Adicionar cargo" : "Salvar alterações"}</button></div></form>`);
+  showModal(`<div class="modal-head"><div><h2>${isNewRole ? "Adicionar cargo por ID" : `Editar ${escapeHtml(roleData.name)}`}</h2><p>Defina os acessos deste cargo. As permissões de salas também protegem as ações no backend; nível hierárquico continua limitado ao seu.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="role-form">${roleIdField}<div class="field"><label for="role-rank">Nível hierárquico</label><input class="input" id="role-rank" name="rank" type="number" min="0" max="${Math.max(0, state.user.rank - 1)}" value="${roleData.rank}" required></div><div class="role-permission-list"><section class="permission-group"><h3>Painel, equipe e moderação</h3><div class="permission-group-options">${permissionChecks(generalPermissions)}</div></section><section class="permission-group"><h3>Salas e transmissões</h3><p>Gerencie salas sem conceder acesso às outras áreas administrativas.</p><div class="permission-group-options">${permissionChecks(streamPermissions)}</div></section></div><div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">${isNewRole ? "Adicionar cargo" : "Salvar alterações"}</button></div></form>`);
   document.querySelector("#role-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -1102,7 +1109,7 @@ async function renderStreamsLegacy() {
             <span class="eyebrow">Salas disponíveis</span>
             <h2 class="section-title">Comunicação ao vivo</h2>
           </div>
-          <button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>
+          ${hasPermission("streams.create") ? `<button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>` : ""}
         </div>
         <div class="stream-room-grid">
           ${data.rooms.map((room) => `
@@ -1401,7 +1408,7 @@ async function renderStreams() {
     <section class="card stream-room-library">
       <div class="stream-library-heading">
         <div><span class="eyebrow">Comunidade</span><h2 class="section-title">Salas ao vivo</h2><p>Entre para conversar, ativar o microfone ou compartilhar sua tela.</p></div>
-        <button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>
+        ${hasPermission("streams.create") ? `<button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>` : ""}
       </div>
       <div class="stream-room-grid">
         ${data.rooms.map((room) => `
@@ -1502,25 +1509,25 @@ async function renderStreamAdmin() {
       <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("video")}</span><div><span>Transmissões ativas</span><strong>${liveRooms}</strong></div></article>
       <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("history")}</span><div><span>Salas registradas</span><strong>${data.rooms.length}</strong></div></article>
     </div>
-    <div class="stream-admin-grid">
-      <form id="stream-settings-form" class="card stream-settings-card">
+    <div class="stream-admin-grid ${data.permissions.configure ? "" : "without-settings"}">
+      ${data.permissions.configure ? `<form id="stream-settings-form" class="card stream-settings-card">
         <div class="stream-admin-card-heading"><span class="eyebrow">Configuração global</span><h2 class="section-title">Sistema de transmissões</h2><p>Defina a disponibilidade do recurso para todo o servidor.</p></div>
         <label class="check-row"><input type="checkbox" name="enabled" ${data.settings.enabled ? "checked" : ""}> Sistema habilitado</label>
         <label class="check-row"><input type="checkbox" name="allowPrivate" ${data.settings.allow_private ? "checked" : ""}> Permitir salas privadas</label>
         <label>Limite máximo de participantes<input name="maxParticipants" type="number" min="2" max="12" value="${data.settings.max_participants}"></label>
         <button class="button primary" type="submit">${icon("check")}Salvar configurações</button>
-      </form>
+      </form>` : ""}
       <article class="card stream-admin-list">
-        <div class="stream-admin-card-heading"><span class="eyebrow">Controle de salas</span><h2 class="section-title">Salas e participantes</h2><p>Entre com acesso administrativo, remova participantes ou encerre uma sala.</p></div>
-        <form id="stream-admin-name-join" class="stream-admin-name-join">
+        <div class="stream-admin-card-heading"><span class="eyebrow">Salas do servidor</span><h2 class="section-title">Salas e participantes</h2><p>${data.permissions.manage ? "Você pode entrar como administrador." : "Visualize as salas e seus participantes."}${data.permissions.moderate ? " Você também pode remover participantes e encerrar salas." : ""}</p></div>
+        ${data.permissions.manage ? `<form id="stream-admin-name-join" class="stream-admin-name-join">
           <input class="input" name="name" placeholder="Buscar uma sala ativa pelo nome" autocomplete="off" required>
           <button class="button primary" type="submit">${icon("arrow")}Entrar como admin</button>
-        </form>
+        </form>` : ""}
         ${data.rooms.map((room) => `
           <div class="stream-admin-room">
             <div class="stream-admin-room-info"><div class="stream-admin-room-title"><strong>${escapeHtml(room.name)}</strong><span class="stream-room-privacy ${room.status === "active" ? "is-active" : "is-closed"}">${room.status === "active" ? "Ativa" : "Encerrada"}</span>${room.broadcaster_id ? '<span class="stream-room-privacy is-live">Ao vivo</span>' : ""}</div><p>${room.participant_count}/${room.max_participants} participantes · Proprietário: ${escapeHtml(room.owner_tag)}</p></div>
-            ${room.status === "active" ? `<div class="stream-admin-actions"><button class="button stream-admin-enter" data-room-id="${room.id}">${icon("arrow")}Entrar como admin</button><button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button></div>` : ""}
-            ${room.status === "active" ? `<div class="stream-admin-participants"><strong>Participantes <span>${room.participants.length}</span></strong>${room.participants.map((participant) => `<div><span>${escapeHtml(participant.user_tag)}${participant.role === "owner" ? " · proprietário" : ""}${participant.user_id === room.broadcaster_id ? " · transmitindo" : ""}</span>${participant.role !== "owner" ? `<button class="button danger stream-admin-kick" data-room-id="${escapeHtml(room.id)}" data-user-id="${escapeHtml(participant.user_id)}">Remover</button>` : ""}</div>`).join("") || '<p class="subtle-copy">Sala vazia no momento.</p>'}</div>` : ""}
+            ${room.status === "active" && (data.permissions.manage || data.permissions.moderate) ? `<div class="stream-admin-actions">${data.permissions.manage ? `<button class="button stream-admin-enter" data-room-id="${room.id}">${icon("arrow")}Entrar como admin</button>` : ""}${data.permissions.moderate ? `<button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button>` : ""}</div>` : ""}
+            ${room.status === "active" ? `<div class="stream-admin-participants"><strong>Participantes <span>${room.participants.length}</span></strong>${room.participants.map((participant) => `<div><span>${escapeHtml(participant.user_tag)}${participant.role === "owner" ? " · proprietário" : ""}${participant.is_guest ? " · convidado" : ""}${participant.user_id === room.broadcaster_id ? " · transmitindo" : ""}</span>${data.permissions.moderate && participant.role !== "owner" ? `<button class="button danger stream-admin-kick" data-room-id="${escapeHtml(room.id)}" data-user-id="${escapeHtml(participant.user_id)}">Remover</button>` : ""}</div>`).join("") || '<p class="subtle-copy">Sala vazia no momento.</p>'}</div>` : ""}
           </div>`).join("") || '<p class="subtle-copy">Nenhuma sala registrada.</p>'}
       </article>
       <article class="card stream-admin-events">

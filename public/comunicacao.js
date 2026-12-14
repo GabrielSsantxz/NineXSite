@@ -1,6 +1,7 @@
 const state = {
   user: null,
   guest: null,
+  permissions: [],
   csrf: null,
   room: null,
   participants: [],
@@ -68,10 +69,19 @@ async function api(url, options = {}) {
 function setAuthenticated(me) {
   state.user = me.user;
   state.guest = null;
+  state.permissions = me.permissions || [];
   state.csrf = me.csrf;
   $("#header-login")?.remove();
   $("#header-user").innerHTML = `<span class="user-button">${escapeHtml(me.user.globalName || me.user.username)}</span>`;
   $("#discord-login").innerHTML = "Criar ou entrar em uma sala";
+  if (!state.permissions.includes("*") && !state.permissions.includes("streams.create")) {
+    const createTab = document.querySelector('.action-tab[data-mode="create"]');
+    createTab?.classList.add("hidden");
+    createTab?.classList.remove("active");
+    document.querySelector('.action-tab[data-mode="join"]')?.classList.add("active");
+    $("#create-room-form").classList.add("hidden");
+    $("#join-room-form").classList.remove("hidden");
+  }
 }
 
 async function loadUser() {
@@ -190,6 +200,10 @@ async function createRoom(event) {
   event.preventDefault();
   if (!state.user) {
     location.href = discordLoginUrl();
+    return;
+  }
+  if (!state.permissions.includes("*") && !state.permissions.includes("streams.create")) {
+    toast("Seu cargo não tem permissão para criar salas.");
     return;
   }
   if (!await promptIdentity()) return;

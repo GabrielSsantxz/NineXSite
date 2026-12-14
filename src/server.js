@@ -1335,13 +1335,13 @@ app.get("/api/streams/public-rooms", (_req, res) => {
   });
 });
 
-app.get("/api/streams/rooms", authenticateGuildMember(), (req, res) => {
-  const settings = streamSettings(db, req.streamUser.guild.id);
+app.get("/api/streams/rooms", authenticateStaff("streams.view"), (req, res) => {
+  const settings = streamSettings(db, req.staff.guild.id);
   if (!settings.enabled) return res.status(403).json({ error: "O sistema de transmissões está desativado." });
-  const canListPrivate = req.streamUser.access.can("site.access");
-  const rooms = roomList(db, req.streamUser.guild.id)
+  const canListPrivate = req.staff.access.can("site.access");
+  const rooms = roomList(db, req.staff.guild.id)
     .filter((room) => room.status === "active"
-      && (!room.is_private || room.owner_id === req.streamUser.user.id || canListPrivate))
+      && (!room.is_private || room.owner_id === req.staff.user.id || canListPrivate))
     .map((room) => ({
     id: room.id, name: room.name, is_private: room.is_private,
     max_participants: Math.min(room.max_participants, settings.max_participants, 12),
@@ -1352,6 +1352,9 @@ app.get("/api/streams/rooms", authenticateGuildMember(), (req, res) => {
 });
 
 app.post("/api/streams/rooms", mutating, authenticateGuildMember(), (req, res) => {
+  if (!req.streamUser.access.can("streams.create")) {
+    return res.status(403).json({ error: "Seu cargo não tem permissão para criar salas." });
+  }
   const settings = streamSettings(db, req.streamUser.guild.id);
   if (!settings.enabled) return res.status(403).json({ error: "O sistema de transmissões está desativado." });
   const name = typeof req.body.name === "string" ? req.body.name.trim().replace(/\s+/g, " ").slice(0, 60) : "";
@@ -1449,7 +1452,7 @@ app.post("/api/streams/rooms/:id/leave", mutating, authenticateStreamUser(), (re
   res.json({ ok: true });
 });
 
-app.post("/api/streams/admin-join", mutating, authenticateStaff("settings.manage"), (req, res) => {
+app.post("/api/streams/admin-join", mutating, authenticateStaff("streams.manage"), (req, res) => {
   const name = typeof req.body.name === "string" ? req.body.name.trim().replace(/\s+/g, " ").slice(0, 60) : "";
   if (!name) return res.status(400).json({ error: "Informe o nome da sala." });
   const matches = db.prepare(
@@ -1490,7 +1493,7 @@ function joinAdminStreamRoom(req, res) {
   return res.json({ room, participants: roomParticipants(db, room.id) });
 }
 
-app.post("/api/streams/rooms/:id/admin-join", mutating, authenticateStaff("settings.manage"), (req, res) => {
+app.post("/api/streams/rooms/:id/admin-join", mutating, authenticateStaff("streams.manage"), (req, res) => {
   return joinAdminStreamRoom(req, res);
 });
 
@@ -1498,7 +1501,7 @@ app.post("/api/streams/rooms/:id/end", mutating, authenticateGuildMember(), (req
   const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
   const member = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.streamUser.user.id);
-  if (!["owner", "moderator"].includes(member?.role) && !req.streamUser.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode encerrar esta sala." });
+  if (!["owner", "moderator"].includes(member?.role) && !req.streamUser.access.can("streams.moderate")) return res.status(403).json({ error: "Você não pode encerrar esta sala." });
   db.prepare("UPDATE stream_rooms SET status = 'closed', closed_at = datetime('now'), broadcaster_id = NULL WHERE id = ?").run(room.id);
   db.prepare("UPDATE stream_members SET left_at = COALESCE(left_at, datetime('now')) WHERE room_id = ?").run(room.id);
   broadcastStream(room.id, { type: "room-ended" });
@@ -1511,7 +1514,7 @@ app.post("/api/streams/rooms/:id/kick", mutating, authenticateStreamUser(), (req
   const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
   const actor = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.streamUser.user.id);
-  if (!["owner", "moderator"].includes(actor?.role) && !req.streamUser.access?.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
+  if (!["owner", "moderator"].includes(actor?.role) && !req.streamUser.access?.can("streams.moderate")) return res.status(403).json({ error: "Você não pode remover participantes." });
   const targetId = typeof req.body.userId === "string" ? req.body.userId.trim() : "";
   if (!targetId || targetId === req.streamUser.user.id) return res.status(400).json({ error: "Informe um participante válido." });
   const target = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, targetId);
@@ -1553,10 +1556,15 @@ app.post("/api/streams/rooms/:id/messages", mutating, authenticateStreamUser(), 
   res.status(201).json({ message: saved });
 });
 
-app.get("/api/streams/admin", authenticateStaff("settings.manage"), (req, res) => {
+app.get("/api/streams/admin", authenticateStaff("streams.view"), (req, res) => {
   const settings = streamSettings(db, req.staff.guild.id);
   res.json({
     settings: { ...settings, max_participants: Math.min(settings.max_participants, 12) },
+    permissions: {
+      manage: req.staff.access.can("streams.manage"),
+      moderate: req.staff.access.can("streams.moderate"),
+      configure: req.staff.access.can("streams.settings"),
+    },
     rooms: roomList(db, req.staff.guild.id).map((room) => ({
       ...room,
       max_participants: Math.min(room.max_participants, settings.max_participants, 12),
@@ -1566,7 +1574,7 @@ app.get("/api/streams/admin", authenticateStaff("settings.manage"), (req, res) =
   });
 });
 
-app.patch("/api/streams/settings", mutating, authenticateStaff("settings.manage"), (req, res) => {
+app.patch("/api/streams/settings", mutating, authenticateStaff("streams.settings"), (req, res) => {
   const current = streamSettings(db, req.staff.guild.id);
   const enabled = typeof req.body.enabled === "boolean" ? req.body.enabled : Boolean(current.enabled);
   const allowPrivate = typeof req.body.allowPrivate === "boolean" ? req.body.allowPrivate : Boolean(current.allow_private);

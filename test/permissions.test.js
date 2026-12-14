@@ -10,6 +10,8 @@ process.env.DATABASE_PATH = path.join(tempDir, "test.sqlite");
 process.env.STAFF_ROLE_PERMISSIONS = JSON.stringify({
   "owner-role": { rank: 100, permissions: ["*"] },
   "mod-role": { rank: 40, permissions: ["moderation.timeout", "members.read"] },
+  "legacy-admin-role": { rank: 60, permissions: ["settings.manage"] },
+  "stream-creator-role": { rank: 20, permissions: ["streams.create"] },
 });
 
 const db = require("../src/database");
@@ -52,6 +54,40 @@ test("combina permissoes de cargos autorizados e ignora cargos comuns", () => {
   assert.equal(access.can("moderation.timeout"), true);
   assert.equal(access.can("moderation.ban"), false);
   assert.deepEqual(access.roleIds, ["mod-role"]);
+});
+
+test("permissoes antigas de configuracao mantem acesso completo ao gerenciamento de salas", () => {
+  const member = {
+    roles: { cache: new Collection([["legacy-admin-role", { id: "legacy-admin-role" }]]) },
+  };
+  const access = getActorAccess(member, db, "guild");
+
+  for (const permission of [
+    "streams.view",
+    "streams.create",
+    "streams.manage",
+    "streams.moderate",
+    "streams.settings",
+  ]) {
+    assert.equal(access.can(permission), true);
+    assert.equal(roleDefinition("legacy-admin-role", db, "guild").permissions.includes(permission), true);
+  }
+});
+
+test("permissoes de salas podem ser concedidas separadamente por cargo", () => {
+  const member = {
+    roles: { cache: new Collection([["stream-creator-role", { id: "stream-creator-role" }]]) },
+  };
+  const access = getActorAccess(member, db, "guild");
+
+  assert.equal(access.can("site.access"), true);
+  assert.equal(access.can("streams.view"), true);
+  assert.equal(access.can("streams.create"), true);
+  assert.equal(access.can("streams.manage"), false);
+  assert.equal(access.can("streams.moderate"), false);
+  assert.equal(access.can("streams.settings"), false);
+  assert.equal(validateRolePermissions(["site.access", "streams.view", "streams.create"], 19, access), null);
+  assert.equal(validateRolePermissions(["site.access", "streams.settings"], 19, access).status, 403);
 });
 
 test("mantem acesso dos cargos antigos e permite revogar entrada no painel", () => {
