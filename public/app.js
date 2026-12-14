@@ -853,7 +853,7 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   const history = messages.length
     ? messages.map((message) => `<div class="report-chat-row ${message.authorId === state.user.id ? "own" : ""}">
       <span class="report-chat-avatar ${message.authorId === state.user.id ? "staff" : "reporter"}">${escapeHtml(String(message.author || "?").slice(0, 2).toUpperCase())}</span>
-      <article class="report-message"><header><strong>${escapeHtml(message.author || "Membro")}<span>${message.authorId === state.user.id ? "Você" : escapeHtml(message.authorId || "Discord")}</span></strong><time>${formatDate(message.createdAt)}</time></header>
+      <article class="report-message"><header><strong>${escapeHtml(message.author || "Membro")}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === state.user.id ? "Você" : escapeHtml(message.authorId || "Discord")}</span></strong><time>${formatDate(message.createdAt)}</time></header>
         ${message.content ? `<p class="ticket-message">${escapeHtml(message.content).replace(/\n/g, "<br>")}</p>` : ""}
         ${message.attachments?.length ? `<div class="report-attachment-grid">${message.attachments.map(ticketAttachmentMarkup).join("")}</div>` : ""}
       </article>
@@ -2786,7 +2786,7 @@ async function start() {
       if (["dashboard", "statistics"].includes(state.page) && update.type !== "presence") {
         refreshStatsPage(true);
       }
-      if (state.page === "tickets") renderTickets();
+      if (state.page === "tickets" && update.type === "ticket") renderTickets();
       if (update.type === "appeal" && update.action === "assignment" && update.assigneeId === state.user.id) {
         toast(`A apelação #${update.id} foi atribuída a você.`);
       }

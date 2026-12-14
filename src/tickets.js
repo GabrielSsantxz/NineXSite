@@ -133,7 +133,7 @@ async function fetchTicketMessages(channel, maximum = 500, db, ticketId) {
   }
   const actorByMessage = db && ticketId
     ? new Map(db.prepare(`
-      SELECT discord_message_id, actor_id, actor_name, avatar_url
+      SELECT discord_message_id, actor_id, actor_name, actor_type, avatar_url
       FROM ticket_message_actors WHERE ticket_id = ?
     `).all(ticketId).map((row) => [row.discord_message_id, row]))
     : new Map();
@@ -144,6 +144,7 @@ async function fetchTicketMessages(channel, maximum = 500, db, ticketId) {
       id: message.id,
       author: recordedActor?.actor_name || embed?.author?.name || message.author.globalName || message.author.username,
       authorId: recordedActor?.actor_id || embed?.footer?.text?.match(/^(?:member|staff):(\d{17,20})$/)?.[1] || message.author.id,
+      authorType: recordedActor?.actor_type || null,
       avatar: recordedActor?.avatar_url || message.author.displayAvatarURL({ size: 64, extension: "png" }),
       content: (message.content || (message.embeds || []).map((item) => item.description || "").join("\n")).slice(0, 4000),
       createdAt: message.createdAt,
@@ -202,16 +203,22 @@ async function getTicketWebhook(channel, ticketId, db) {
   }
 }
 
+function ticketMessageIdentity(channel, actor, actorType) {
+  const isStaff = actorType === "staff";
+  const identity = isStaff ? channel.guild?.client?.user : actor;
+  const actorName = isStaff
+    ? "Equipe NineX"
+    : actor.globalName || actor.displayName || actor.username || actor.tag || actor.id;
+  const avatarUrl = typeof identity?.displayAvatarURL === "function"
+    ? identity.displayAvatarURL({ size: 128, extension: "png" })
+    : typeof identity?.avatarURL === "string" ? identity.avatarURL : undefined;
+  return { actorName, avatarUrl };
+}
+
 async function sendTicketMessage({ channel, ticketId, db, actor, actorType, content, attachments = [] }) {
   const savedWebhook = await getTicketWebhook(channel, ticketId, db);
   const webhook = new WebhookClient({ id: savedWebhook.webhook_id, token: savedWebhook.webhook_token });
-  const actorName = actor.globalName || actor.displayName || actor.username || actor.tag || actor.id;
-  let avatarUrl;
-  if (typeof actor.displayAvatarURL === "function") {
-    avatarUrl = actor.displayAvatarURL({ size: 128, extension: "png" });
-  } else if (typeof actor.avatarURL === "string") {
-    avatarUrl = actor.avatarURL;
-  }
+  const { actorName, avatarUrl } = ticketMessageIdentity(channel, actor, actorType);
   try {
     const sent = await webhook.send({
       content: content || (attachments.length ? "Arquivos enviados pelo atendimento." : ""),
@@ -747,6 +754,7 @@ module.exports = {
   setTicketStatus,
   syncAllTicketChannels,
   ticketControls,
+  ticketMessageIdentity,
   ticketRatingControls,
   updateTicketChannel,
 };

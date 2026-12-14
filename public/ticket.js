@@ -207,7 +207,7 @@ function messageMarkup(message) {
   }).join("");
   return `<div class="report-chat-row ${message.authorId === session.user.id ? "own" : ""}">
     <span class="report-chat-avatar ${message.authorId === session.user.id ? "reporter" : "staff"}">${escapeHtml(author.slice(0, 2).toUpperCase())}</span>
-    <article class="report-message"><header><strong>${escapeHtml(author)}<span>${message.authorId === session.user.id ? "Você" : "Discord"}</span></strong><time>${dateLabel(message.createdAt)}</time></header>
+    <article class="report-message"><header><strong>${escapeHtml(author)}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === session.user.id ? "Você" : "Discord"}</span></strong><time>${dateLabel(message.createdAt)}</time></header>
       ${message.content ? `<p>${escapeHtml(message.content).replace(/\n/g, "<br>")}</p>` : ""}
       ${attachments ? `<div class="report-attachment-grid">${attachments}</div>` : ""}
     </article>

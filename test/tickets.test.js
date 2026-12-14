@@ -20,8 +20,38 @@ const {
   openTicket,
   processPendingTicketClosures,
   setTicketStatus,
+  ticketMessageIdentity,
   updateTicketChannel,
 } = require("../src/tickets");
+
+test("respostas do painel usam a identidade visual da equipe", () => {
+  const channel = {
+    guild: {
+      client: {
+        user: { displayAvatarURL: () => "https://cdn.discordapp.com/ninex.png" },
+      },
+    },
+  };
+  const staffActor = {
+    id: "staff-id",
+    username: "moderator",
+    displayAvatarURL: () => "https://cdn.discordapp.com/staff.png",
+  };
+  const memberActor = {
+    id: "member-id",
+    username: "member",
+    displayAvatarURL: () => "https://cdn.discordapp.com/member.png",
+  };
+
+  assert.deepEqual(ticketMessageIdentity(channel, staffActor, "staff"), {
+    actorName: "Equipe NineX",
+    avatarUrl: "https://cdn.discordapp.com/ninex.png",
+  });
+  assert.deepEqual(ticketMessageIdentity(channel, memberActor, "member"), {
+    actorName: "member",
+    avatarUrl: "https://cdn.discordapp.com/member.png",
+  });
+});
 
 test("cria canal privado, registra o atendimento e permite reuso sem duplicar tickets", async () => {
   const permissions = [];
