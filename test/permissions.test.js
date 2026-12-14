@@ -11,6 +11,7 @@ process.env.STAFF_ROLE_PERMISSIONS = JSON.stringify({
   "owner-role": { rank: 100, permissions: ["*"] },
   "mod-role": { rank: 40, permissions: ["moderation.timeout", "members.read"] },
   "legacy-admin-role": { rank: 60, permissions: ["settings.manage"] },
+  "appeal-reviewer-role": { rank: 30, permissions: ["appeals.manage"] },
   "stream-creator-role": { rank: 20, permissions: ["streams.create"] },
 });
 
@@ -70,11 +71,28 @@ test("permissoes antigas de configuracao mantem acesso completo ao gerenciamento
     "streams.moderate",
     "streams.settings",
     "appeals.manage",
+    "appeals.assign",
+    "appeals.notes",
+    "appeals.reverse",
     "reports.manage",
   ]) {
     assert.equal(access.can(permission), true);
     assert.equal(roleDefinition("legacy-admin-role", db, "guild").permissions.includes(permission), true);
   }
+});
+
+test("permissoes de apelação são granulares e reconhecidas pelo controle de cargos", () => {
+  const member = {
+    roles: { cache: new Collection([["appeal-reviewer-role", { id: "appeal-reviewer-role" }]]) },
+  };
+  const access = getActorAccess(member, db, "guild");
+
+  assert.equal(access.can("appeals.manage"), true);
+  assert.equal(access.can("appeals.assign"), false);
+  assert.equal(access.can("appeals.notes"), false);
+  assert.equal(access.can("appeals.reverse"), false);
+  assert.equal(validateRolePermissions(["site.access", "appeals.manage"], 29, access), null);
+  assert.equal(validateRolePermissions(["site.access", "appeals.manage", "appeals.notes"], 29, access).status, 403);
 });
 
 test("permissoes de salas podem ser concedidas separadamente por cargo", () => {

@@ -92,6 +92,9 @@ const permissionNames = {
   "moderation.ban": "Banir e desbanir membros",
   "tickets.manage": "Gerenciar atendimentos",
   "appeals.manage": "Revisar apelações",
+  "appeals.assign": "Atribuir apelações à equipe",
+  "appeals.notes": "Consultar e adicionar notas internas de apelações",
+  "appeals.reverse": "Reverter punições após apelações aceitas",
   "reports.manage": "Revisar denúncias",
   "staff.read": "Consultar equipe",
   "roles.manage": "Gerenciar permissões",
@@ -127,6 +130,9 @@ const state = {
   appealOffset: 0,
   appealRequestId: 0,
   appealSearchTimer: null,
+  appealAssigned: "",
+  appealStaff: [],
+  appealStaffLoaded: false,
   reportAttachments: [],
   reportDraft: "",
   reportDraftId: null,
@@ -416,6 +422,8 @@ function renderDashboard() {
         label: "Apelações pendentes",
         count: stats.pendingAppeals,
         overdue: stats.overdueAppeals,
+        unassigned: stats.unassignedAppeals,
+        assignedToMe: stats.assignedToMeAppeals,
         page: "appeals",
       });
     }
@@ -429,7 +437,7 @@ function renderDashboard() {
     }
     const reviewQueueSection = reviewQueue.length ? `<section class="card review-queue">
       <header class="card-heading"><div><h2>Fila que precisa de atenção</h2><p>Itens aguardando a equipe; sinalizamos os que estão parados há mais de 30 minutos.</p></div></header>
-      <div class="review-queue-list">${reviewQueue.map((item) => `<article class="review-queue-item"><div><strong>${escapeHtml(item.label)}</strong><span>${formatNumber(item.count)} ${item.count === 1 ? "item" : "itens"} aguardando</span></div><div class="review-queue-actions">${item.overdue ? `<span class="review-queue-overdue">${formatNumber(item.overdue)} há +30 min</span>` : '<span class="review-queue-clear">Em dia</span>'}<button class="button small" data-go="${item.page}">Abrir fila ${icon("arrow")}</button></div></article>`).join("")}</div>
+      <div class="review-queue-list">${reviewQueue.map((item) => `<article class="review-queue-item"><div><strong>${escapeHtml(item.label)}</strong><span>${formatNumber(item.count)} ${item.count === 1 ? "item" : "itens"} aguardando${item.unassigned === undefined ? "" : ` · ${formatNumber(item.unassigned)} sem responsável${item.assignedToMe ? ` · ${formatNumber(item.assignedToMe)} atribuídas a você` : ""}`}</span></div><div class="review-queue-actions">${item.overdue ? `<span class="review-queue-overdue">${formatNumber(item.overdue)} há +30 min</span>` : '<span class="review-queue-clear">Em dia</span>'}<button class="button small" data-go="${item.page}">Abrir fila ${icon("arrow")}</button></div></article>`).join("")}</div>
     </section>` : "";
     const miniCards = [
       `<article class="card mini-card"><div><span>Timeouts aplicados</span><strong>${formatNumber(stats.timeouts)}</strong></div><span class="mini-symbol">${icon("clock")}</span></article>`,
@@ -457,6 +465,8 @@ function activityRow(item) {
     ticket_open: "abertura de atendimento", ticket_close: "encerramento de atendimento",
     ticket_claim: "atribuição de atendimento", ticket_reopen: "reabertura de atendimento", ticket_note: "nota no atendimento",
     appeal_submitted: "apelação enviada", appeal_decision: "decisão de apelação",
+    appeal_assigned: "atribuição de apelação", appeal_note: "nota interna de apelação",
+    appeal_reversal: "punição revertida por apelação",
     report_submitted: "denúncia enviada", report_decision: "decisão de denúncia",
     report_message: "mensagem em denúncia",
     timeout_expired: "timeout encerrado", timeout_removed_external: "timeout removido fora do painel",
@@ -479,7 +489,11 @@ function renderStatistics() {
       ["Equipe online no cache", stats.onlineAvailable ? stats.online : "—", "usersRound"],
     ];
     if (hasPermission("tickets.manage")) counts.push(["Atendimentos abertos", stats.openTickets, "ticket"]);
-    if (hasPermission("appeals.manage")) counts.push(["Apelações pendentes", stats.pendingAppeals, "alert"]);
+    if (hasPermission("appeals.manage")) {
+      counts.push(["Apelações pendentes", stats.pendingAppeals, "alert"]);
+      counts.push(["Apelações atrasadas", stats.overdueAppeals, "clock"]);
+      counts.push(["Apelações sem responsável", stats.unassignedAppeals, "users"]);
+    }
     if (hasPermission("reports.manage")) counts.push(["Denúncias em atendimento", stats.pendingReports, "file"]);
     document.querySelector("#page-content").innerHTML = `${pageHeading("statistics")}${statsFreshness()}<div class="stats-grid">${counts.map(([label, value, glyph]) => `<article class="card stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon(glyph)}</span></div><strong class="stat-value">${formatNumber(value)}</strong><div class="stat-foot">Dados sincronizados com o Discord</div></article>`).join("")}</div><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Panorama da equipe</h2><p>Atividade diária registrada pelo painel e pelo bot</p></div></div><div class="chart-wrap">${renderChart(stats.daily)}</div></article><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Crescimento da comunidade</h2><p>Variação líquida desde a sincronização do bot</p></div></div><div class="chart-wrap">${renderGrowthChart(stats.growth)}</div></article>`;
   });
@@ -621,7 +635,7 @@ function renderProfile(data) {
 
 function renderLogs(mode = "all") {
   const heading = pageHeading(state.page);
-  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="report_submitted">Denúncia enviada</option><option value="report_message">Mensagem em denúncia</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
+  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="appeal_assigned">Atribuição de apelação</option><option value="appeal_note">Nota interna de apelação</option><option value="appeal_reversal">Reversão de punição</option><option value="report_submitted">Denúncia enviada</option><option value="report_message">Mensagem em denúncia</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
   const unban = mode === "punishments" && hasPermission("moderation.ban") ? `<button class="button" id="unban-button">${icon("check")}Desbanir por ID</button>` : "";
   document.querySelector("#page-content").innerHTML = `${pageHeading(state.page, unban)}<form class="toolbar" id="log-filters"><select class="select" name="action" aria-label="Tipo de ação">${options}</select><input class="input" name="actor" placeholder="ID do responsável"><input class="input" name="target" placeholder="ID do membro"><input class="input" type="date" name="from" aria-label="Data inicial"><input class="input" type="date" name="to" aria-label="Data final"><button class="button primary" type="submit">${icon("search")}Filtrar</button></form><div class="table-wrap" id="log-results"><div class="loading-lines"><span></span><span></span><span></span></div></div>`;
   const form = document.querySelector("#log-filters");
@@ -771,12 +785,13 @@ function openRoleModal(role) {
   const isNewRole = !role;
   const roleData = role || { id: "", name: "novo cargo", rank: 0, permissions: ["site.access"] };
   const permissionChecks = (entries) => entries.map(([key, label]) => `<label class="permission-option"><input type="checkbox" name="permission" value="${key}" ${roleData.permissions.includes("*") || roleData.permissions.includes(key) ? "checked" : ""}>${escapeHtml(label)}</label>`).join("");
-  const generalPermissions = Object.entries(permissionNames).filter(([key]) => !key.startsWith("streams."));
+  const generalPermissions = Object.entries(permissionNames).filter(([key]) => !key.startsWith("streams.") && !key.startsWith("appeals."));
+  const appealPermissions = Object.entries(permissionNames).filter(([key]) => key.startsWith("appeals."));
   const streamPermissions = Object.entries(permissionNames).filter(([key]) => key.startsWith("streams."));
   const roleIdField = isNewRole
     ? '<div class="field"><label for="role-id">ID do cargo Discord</label><input class="input" id="role-id" name="roleId" type="text" inputmode="numeric" minlength="17" maxlength="20" pattern="[0-9]{17,20}" autocomplete="off" placeholder="Ex.: 123456789012345678" required><small>Copie o ID do cargo no Discord com o Modo Desenvolvedor ativado.</small></div>'
     : "";
-  showModal(`<div class="modal-head"><div><h2>${isNewRole ? "Adicionar cargo por ID" : `Editar ${escapeHtml(roleData.name)}`}</h2><p>Defina os acessos deste cargo. As permissões de salas também protegem as ações no backend; nível hierárquico continua limitado ao seu.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="role-form">${roleIdField}<div class="field"><label for="role-rank">Nível hierárquico</label><input class="input" id="role-rank" name="rank" type="number" min="0" max="${Math.max(0, state.user.rank - 1)}" value="${roleData.rank}" required></div><div class="role-permission-list"><section class="permission-group"><h3>Painel, equipe e moderação</h3><div class="permission-group-options">${permissionChecks(generalPermissions)}</div></section><section class="permission-group"><h3>Salas e transmissões</h3><p>Gerencie salas sem conceder acesso às outras áreas administrativas.</p><div class="permission-group-options">${permissionChecks(streamPermissions)}</div></section></div><div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">${isNewRole ? "Adicionar cargo" : "Salvar alterações"}</button></div></form>`);
+  showModal(`<div class="modal-head"><div><h2>${isNewRole ? "Adicionar cargo por ID" : `Editar ${escapeHtml(roleData.name)}`}</h2><p>Defina os acessos deste cargo. As permissões também são validadas no backend e respeitam seu nível hierárquico.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="role-form">${roleIdField}<div class="field"><label for="role-rank">Nível hierárquico</label><input class="input" id="role-rank" name="rank" type="number" min="0" max="${Math.max(0, state.user.rank - 1)}" value="${roleData.rank}" required></div><div class="role-permission-list"><section class="permission-group"><h3>Painel, equipe e moderação</h3><div class="permission-group-options">${permissionChecks(generalPermissions)}</div></section><section class="permission-group"><h3>Apelações</h3><p>Controle a revisão, atribuição, notas privadas e reversão de punições aceitas.</p><div class="permission-group-options">${permissionChecks(appealPermissions)}</div></section><section class="permission-group"><h3>Salas e transmissões</h3><p>Gerencie salas sem conceder acesso às outras áreas administrativas.</p><div class="permission-group-options">${permissionChecks(streamPermissions)}</div></section></div><div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">${isNewRole ? "Adicionar cargo" : "Salvar alterações"}</button></div></form>`);
   document.querySelector("#role-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -825,17 +840,28 @@ async function renderStaffActivity() {
 }
 
 async function renderAppeals() {
+  if (hasPermission("appeals.assign") && !state.appealStaffLoaded) {
+    try {
+      state.appealStaff = (await api("/api/appeals/staff")).staff;
+      state.appealStaffLoaded = true;
+    } catch (error) {
+      toast(`Não foi possível carregar a equipe elegível: ${error.message}`, "error");
+    }
+  }
   document.querySelector("#page-content").innerHTML = `${pageHeading("appeals")}
     <section class="appeal-queue-controls">
       <div id="appeal-tabs" class="appeal-tabs" role="tablist" aria-label="Status das apelações"></div>
       <div class="appeal-filter-bar">
         <label class="appeal-search">${icon("search")}<input class="input" type="search" id="appeal-search" maxlength="100" placeholder="Buscar membro, ID ou protocolo" value="${escapeHtml(state.appealSearch)}" autocomplete="off"></label>
         <label class="appeal-filter-field"><span>Punição</span><select class="select" id="appeal-action"><option value="">Todas</option><option value="ban" ${state.appealAction === "ban" ? "selected" : ""}>Banimento</option><option value="kick" ${state.appealAction === "kick" ? "selected" : ""}>Expulsão</option><option value="timeout" ${state.appealAction === "timeout" ? "selected" : ""}>Timeout</option><option value="warn" ${state.appealAction === "warn" ? "selected" : ""}>Advertência</option></select></label>
+        <label class="appeal-filter-field"><span>Responsável</span><select class="select" id="appeal-assigned"><option value="" ${state.appealAssigned === "" ? "selected" : ""}>Todos</option><option value="mine" ${state.appealAssigned === "mine" ? "selected" : ""}>Atribuídas a mim</option><option value="unassigned" ${state.appealAssigned === "unassigned" ? "selected" : ""}>Sem responsável</option></select></label>
         <label class="appeal-filter-field"><span>De</span><input class="input" type="date" id="appeal-from" value="${escapeHtml(state.appealFrom)}"></label>
         <label class="appeal-filter-field"><span>Até</span><input class="input" type="date" id="appeal-to" value="${escapeHtml(state.appealTo)}"></label>
         <button class="button appeal-clear-filters" type="button" data-appeal-clear>Limpar filtros</button>
       </div>
     </section>
+    <div id="appeal-metrics" class="appeal-metrics"></div>
+    <section class="card appeal-volume"><header><div><h2>Volume das apelações</h2><p>Entradas e decisões registradas nos últimos 7 dias</p></div><div class="appeal-volume-legend"><span><i class="submitted"></i>Enviadas</span><span><i class="decided"></i>Decididas</span></div></header><div id="appeal-volume-chart"></div></section>
     <div class="appeal-results-meta" id="appeal-results-meta" aria-live="polite"></div>
     <div class="appeal-list" id="appeal-list"><div class="loading-lines"><span></span><span></span><span></span></div></div>
     <nav class="appeal-pagination" id="appeal-pagination" aria-label="Paginação das apelações"></nav>`;
@@ -853,6 +879,11 @@ async function renderAppeals() {
     state.appealOffset = 0;
     load();
   });
+  document.querySelector("#appeal-assigned").addEventListener("change", (event) => {
+    state.appealAssigned = event.currentTarget.value;
+    state.appealOffset = 0;
+    load();
+  });
   document.querySelector("#appeal-from").addEventListener("change", (event) => {
     state.appealFrom = event.currentTarget.value;
     state.appealOffset = 0;
@@ -867,6 +898,7 @@ async function renderAppeals() {
     clearTimeout(state.appealSearchTimer);
     state.appealSearch = "";
     state.appealAction = "";
+    state.appealAssigned = "";
     state.appealFrom = "";
     state.appealTo = "";
     state.appealOffset = 0;
@@ -884,6 +916,7 @@ async function loadAppealResults() {
   });
   if (state.appealSearch) params.set("q", state.appealSearch);
   if (state.appealAction) params.set("action", state.appealAction);
+  if (state.appealAssigned) params.set("assigned", state.appealAssigned);
   if (state.appealFrom) params.set("from", state.appealFrom);
   if (state.appealTo) params.set("to", state.appealTo);
   const list = document.querySelector("#appeal-list");
@@ -909,15 +942,55 @@ async function loadAppealResults() {
   const actionLabels = { ban: "Banimento", kick: "Expulsão", timeout: "Timeout", warn: "Advertência" };
   const statusLabels = { pending: "Pendente", accepted: "Aceita", rejected: "Recusada" };
   document.querySelector("#appeal-tabs").innerHTML = tabs.map(([key, label]) => `<button class="appeal-tab ${state.appealStatus === key ? "active" : ""}" type="button" role="tab" data-appeal-status="${key}" aria-selected="${state.appealStatus === key}">${label}<span>${formatNumber(data.counts[key] || 0)}</span></button>`).join("");
+  const metrics = data.metrics || {};
+  document.querySelector("#appeal-metrics").innerHTML = [
+    ["Aguardando", metrics.pending, "alert"],
+    ["Atrasadas · +30 min", metrics.overdue, "clock"],
+    ["Sem responsável", metrics.unassigned, "users"],
+    ["Atribuídas a mim", metrics.assignedToMe, "usersRound"],
+    ["Decididas · 30 dias", metrics.reviewedLast30Days, "check"],
+    ["Tempo médio", metrics.averageReviewMinutes === null ? "—" : `${formatNumber(metrics.averageReviewMinutes)} min`, "chart"],
+  ].map(([label, value, glyph]) => `<article class="card appeal-metric"><span>${icon(glyph)}${label}</span><strong>${typeof value === "number" ? formatNumber(value) : escapeHtml(value)}</strong></article>`).join("");
+  document.querySelector("#appeal-volume-chart").innerHTML = renderAppealVolumeChart(metrics.daily || []);
   const rows = data.appeals.map((appeal) => {
     const timeline = [
       { title: "Punição aplicada", detail: `por ${appeal.case_actor_tag}`, at: appeal.case_created_at },
       { title: "Apelação enviada", detail: `por ${appeal.member_tag}`, at: appeal.created_at },
       ...(appeal.reviewed_at ? [{ title: "Decisão registrada", detail: `por ${appeal.reviewer_tag || "staff"}`, at: appeal.reviewed_at }] : []),
     ];
+    const assignedTo = appeal.assignee_tag
+      ? `<span class="appeal-assignee">${escapeHtml(appeal.assignee_tag)}</span>`
+      : '<span class="appeal-assignee unassigned">Sem responsável</span>';
+    const assignment = hasPermission("appeals.assign") && appeal.status === "pending"
+      ? `<label class="appeal-assignment"><span>Responsável</span><select class="select" data-appeal-assignee="${appeal.id}"><option value="">Sem responsável</option>${state.appealStaff.map((member) => `<option value="${escapeHtml(member.id)}" ${member.id === appeal.assignee_id ? "selected" : ""}>${escapeHtml(member.displayName)} · ${escapeHtml(member.tag)}</option>`).join("")}</select></label>`
+      : `<div class="appeal-assignment"><span>Responsável</span>${assignedTo}</div>`;
+    const attachments = appeal.attachment_count ? `<section class="appeal-evidence-grid">${(appeal.attachments || []).map((file) => {
+      const url = `/api/appeals/${appeal.id}/attachments/${file.id}`;
+      const name = escapeHtml(file.original_name);
+      return file.content_type.startsWith("image/")
+        ? `<a class="appeal-evidence-item" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${name}" loading="lazy"><span>${name}</span></a>`
+        : `<div class="appeal-evidence-item"><video src="${url}" controls preload="metadata"></video><span>${name}</span></div>`;
+    }).join("")}</section>` : "";
+    const reversePermission = { ban: "moderation.ban", timeout: "moderation.timeout", warn: "moderation.warn" }[appeal.action];
+    const reversal = appeal.reversal_status === "completed" || appeal.reversal_action_id
+      ? '<span class="badge green">Punição revertida</span>'
+      : appeal.reversal_status === "processing"
+        ? '<span class="badge amber">Reversão em andamento</span>'
+        : appeal.action === "kick" && appeal.status === "accepted"
+          ? '<span class="appeal-reversal-hint">Expulsões não podem ser desfeitas automaticamente.</span>'
+          : appeal.status === "accepted" && hasPermission("appeals.reverse") && reversePermission
+            ? hasPermission(reversePermission)
+              ? `<button class="button small" type="button" data-appeal-reverse="${appeal.id}">Reverter punição</button>`
+              : '<span class="appeal-reversal-hint">Seu cargo não pode executar esta reversão.</span>'
+            : "";
+    const noteButton = hasPermission("appeals.notes")
+      ? `<button class="button small" type="button" data-appeal-notes="${appeal.id}">Notas internas${appeal.note_count ? ` · ${appeal.note_count}` : ""}</button>`
+      : "";
+    const createdAt = new Date(`${String(appeal.created_at).replace(" ", "T")}Z`).getTime();
+    const overdue = appeal.status === "pending" && Number.isFinite(createdAt) && Date.now() - createdAt >= 30 * 60 * 1000;
     return `<article class="card appeal-card">
       <header class="appeal-card-head">
-        <div class="appeal-reference"><span class="appeal-reference-id">Apelação #${appeal.id}</span><span>Caso #${appeal.action_id} · ${escapeHtml(actionLabels[appeal.action] || appeal.action)}</span><span class="appeal-status-badge ${appeal.status}">${escapeHtml(statusLabels[appeal.status] || appeal.status)}</span></div>
+        <div class="appeal-reference"><span class="appeal-reference-id">Apelação #${appeal.id}</span><span>Caso #${appeal.action_id} · ${escapeHtml(actionLabels[appeal.action] || appeal.action)}</span><span class="appeal-status-badge ${appeal.status}">${escapeHtml(statusLabels[appeal.status] || appeal.status)}</span>${overdue ? '<span class="appeal-sla-badge">Aguardando há mais de 30 min</span>' : ""}</div>
         <time>${formatDate(appeal.created_at)}</time>
       </header>
       <div class="appeal-member">${avatar(appeal.member_avatar, appeal.member_tag, "appeal-member-avatar")}<div><strong>${escapeHtml(appeal.member_tag)}</strong><span>ID Discord · ${escapeHtml(appeal.member_id)}</span></div><button class="button small appeal-copy-id" type="button" data-copy-id="${escapeHtml(appeal.member_id)}">Copiar ID</button></div>
@@ -925,11 +998,13 @@ async function loadAppealResults() {
         <section class="appeal-case"><strong>Motivo original</strong><p>${escapeHtml(appeal.case_reason)}</p>${appeal.evidence_url ? `<a href="${escapeHtml(appeal.evidence_url)}" target="_blank" rel="noopener noreferrer">Ver evidência ${icon("arrow")}</a>` : ""}</section>
         <section class="appeal-statement"><strong>Contestação do membro</strong><p>${escapeHtml(appeal.statement)}</p></section>
       </div>
+      ${attachments}
       <section class="appeal-history"><h3>Histórico do caso</h3><ol>${timeline.map((item) => `<li><span class="appeal-history-dot"></span><div><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.detail)}</span></div><time title="${escapeHtml(formatDate(item.at))}">${escapeHtml(timeAgo(item.at))}</time></li>`).join("")}</ol></section>
+      <div class="appeal-workflow-row">${assignment}<div class="appeal-workflow-actions">${noteButton}${reversal}</div></div>
       ${appeal.status === "pending" ? `<footer class="appeal-review"><span>Aceitar não remove automaticamente a punição no Discord.</span><div class="appeal-actions"><button class="button" type="button" data-appeal-decision="rejected" data-appeal-id="${appeal.id}">Recusar</button><button class="button primary" type="button" data-appeal-decision="accepted" data-appeal-id="${appeal.id}">Aceitar</button></div></footer>` : `<div class="appeal-decision"><strong>Decisão por ${escapeHtml(appeal.reviewer_tag || "staff")}</strong><p>${escapeHtml(appeal.decision || "")}</p></div>`}
     </article>`;
   }).join("");
-  const hasFilters = Boolean(state.appealSearch || state.appealAction || state.appealFrom || state.appealTo);
+  const hasFilters = Boolean(state.appealSearch || state.appealAction || state.appealAssigned || state.appealFrom || state.appealTo);
   list.innerHTML = rows || emptyState(
     hasFilters ? "Nenhum resultado encontrado" : "Nenhuma apelação nesta fila",
     hasFilters ? "Ajuste ou limpe os filtros para ampliar a busca." : "Novas contestações dos membros aparecerão aqui.",
@@ -977,6 +1052,58 @@ async function loadAppealResults() {
     toast("Decisão registrada e membro notificado.");
     loadAppealResults().catch((error) => toast(`Decisão registrada, mas a fila não atualizou: ${error.message}`, "error"));
   }));
+  document.querySelectorAll("[data-appeal-assignee]").forEach((select) => select.addEventListener("change", async () => {
+    select.disabled = true;
+    try {
+      await api(`/api/appeals/${select.dataset.appealAssignee}/assignment`, {
+        method: "PATCH",
+        body: JSON.stringify({ assigneeId: select.value }),
+      });
+      toast(select.value ? "Responsável atualizado." : "Apelação removida da fila atribuída.");
+      await loadAppealResults();
+    } catch (error) {
+      toast(error.message, "error");
+      select.disabled = false;
+    }
+  }));
+  document.querySelectorAll("[data-appeal-notes]").forEach((button) => button.addEventListener("click", async () => {
+    const appeal = data.appeals.find((item) => String(item.id) === button.dataset.appealNotes);
+    if (appeal) await openAppealNotes(appeal);
+  }));
+  document.querySelectorAll("[data-appeal-reverse]").forEach((button) => button.addEventListener("click", async () => {
+    const appeal = data.appeals.find((item) => String(item.id) === button.dataset.appealReverse);
+    if (!appeal) return toast("Esta apelação não está mais disponível.", "error");
+    const reason = await appealReverseModal(appeal);
+    if (!reason) return;
+    button.disabled = true;
+    try {
+      await api(`/api/appeals/${appeal.id}/reverse`, {
+        method: "POST",
+        body: JSON.stringify({ reason }),
+      });
+      toast("Punição revertida e registrada no histórico de moderação.");
+      await loadAppealResults();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, "error");
+    }
+  }));
+}
+
+function renderAppealVolumeChart(daily) {
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date();
+    date.setDate(date.getDate() - (6 - index));
+    const key = date.toISOString().slice(0, 10);
+    const row = daily.find((entry) => entry.date === key);
+    return {
+      label: new Intl.DateTimeFormat("pt-BR", { weekday: "short" }).format(date).replace(".", ""),
+      submitted: Number(row?.submitted || 0),
+      decided: Number(row?.decided || 0),
+    };
+  });
+  const maximum = Math.max(1, ...days.flatMap((day) => [day.submitted, day.decided]));
+  return `<div class="appeal-volume-chart">${days.map((day) => `<div class="appeal-volume-day"><div class="appeal-volume-bars"><span class="submitted" title="${day.submitted} enviadas" style="height:${Math.max(3, day.submitted / maximum * 100)}%"></span><span class="decided" title="${day.decided} decididas" style="height:${Math.max(3, day.decided / maximum * 100)}%"></span></div><span>${escapeHtml(day.label)}</span></div>`).join("")}</div>`;
 }
 
 function appealDecisionModal(appeal, accepted) {
@@ -1007,6 +1134,63 @@ function appealDecisionModal(appeal, accepted) {
       }
       closeModal();
       resolve(decision);
+    });
+  });
+}
+
+async function openAppealNotes(appeal) {
+  try {
+    const { notes } = await api(`/api/appeals/${appeal.id}/notes`);
+    const rows = notes.map((note) => `<article class="appeal-note"><header><strong>${escapeHtml(note.actor_tag)}</strong><time>${formatDate(note.created_at)}</time></header><p>${escapeHtml(note.note)}</p></article>`).join("");
+    showModal(`<div class="modal-head"><div><span class="eyebrow">ACESSO RESTRITO À EQUIPE</span><h2>Notas internas · Apelação #${appeal.id}</h2><p>Estas observações não são exibidas ao membro.</p></div><button class="icon-button" type="button" data-appeal-note-close aria-label="Fechar">${icon("close")}</button></div>
+      <div class="appeal-notes-list">${rows || emptyState("Sem notas internas", "Adicione contexto útil para a próxima pessoa da equipe.", "note")}</div>
+      <form class="appeal-note-form" id="appeal-note-form"><label class="field"><span>Adicionar nota</span><textarea class="textarea" name="note" maxlength="2000" required placeholder="Registre contexto privado para a equipe."></textarea></label><div class="modal-foot"><button class="button" type="button" data-appeal-note-close>Fechar</button><button class="button primary" type="submit">Salvar nota</button></div></form>`);
+    document.querySelectorAll("[data-appeal-note-close]").forEach((button) => button.addEventListener("click", closeModal));
+    const form = document.querySelector("#appeal-note-form");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = form.querySelector("[type=submit]");
+      button.disabled = true;
+      try {
+        const note = new FormData(form).get("note").trim();
+        await api(`/api/appeals/${appeal.id}/notes`, {
+          method: "POST",
+          body: JSON.stringify({ note }),
+        });
+        closeModal();
+        toast("Nota interna salva.");
+        await loadAppealResults();
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message, "error");
+      }
+    });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function appealReverseModal(appeal) {
+  return new Promise((resolve) => {
+    const reverseLabels = { ban: "desbanir o membro", timeout: "remover o timeout", warn: "remover a advertência" };
+    const action = reverseLabels[appeal.action];
+    if (!action) return resolve("");
+    showModal(`<div class="modal-head"><div><span class="eyebrow">REVERSÃO AUDITADA · APELAÇÃO #${appeal.id}</span><h2>Confirmar reversão</h2><p>Esta ação será executada pelo sistema de moderação e registrada no histórico, incluindo responsável e justificativa.</p></div><button class="icon-button" type="button" data-appeal-reverse-cancel aria-label="Fechar">${icon("close")}</button></div>
+      <div class="appeal-review-summary"><strong>${escapeHtml(appeal.member_tag)}</strong><span>O NineX vai ${action} no Discord.</span></div>
+      <form class="appeal-decision-form" id="appeal-reverse-form"><div class="field"><label for="appeal-reverse-reason">Justificativa</label><textarea class="textarea" id="appeal-reverse-reason" name="reason" minlength="5" maxlength="950" required placeholder="Explique por que esta punição está sendo revertida."></textarea><small>Entre 5 e 950 caracteres.</small></div><div class="modal-foot"><button class="button" type="button" data-appeal-reverse-cancel>Voltar</button><button class="button primary" type="submit">Confirmar reversão</button></div></form>`);
+    document.querySelectorAll("[data-appeal-reverse-cancel]").forEach((button) => button.addEventListener("click", () => {
+      closeModal();
+      resolve("");
+    }));
+    document.querySelector(".modal-backdrop").addEventListener("click", (event) => {
+      if (event.target === event.currentTarget) resolve("");
+    });
+    document.querySelector("#appeal-reverse-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const reason = new FormData(event.currentTarget).get("reason").trim();
+      if (reason.length < 5) return;
+      closeModal();
+      resolve(reason);
     });
   });
 }
@@ -2267,6 +2451,9 @@ async function start() {
         refreshStatsPage(true);
       }
       if (state.page === "tickets") renderTickets();
+      if (update.type === "appeal" && update.action === "assignment" && update.assigneeId === state.user.id) {
+        toast(`A apelação #${update.id} foi atribuída a você.`);
+      }
       if (state.page === "appeals" && update.type === "appeal") renderAppeals();
       if (state.page === "reports" && update.type === "report") renderReports();
       if (state.page === "automation" && update.type === "announcements") renderAutomation();

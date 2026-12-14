@@ -18,7 +18,7 @@ const { recordActivity } = require("./audit");
 const { notifyStaff } = require("./notifications");
 const { updateTicketChannel } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
-const { AppealFilterError, listAppeals, parseAppealFilters } = require("./appeals");
+const { AppealFilterError, getAppealMetrics, listAppeals, parseAppealFilters } = require("./appeals");
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
 const {
@@ -45,37 +45,43 @@ const MAX_REPORT_ATTACHMENT_FILES = 5;
 const MAX_REPORT_ATTACHMENT_FILE_SIZE = 25 * 1024 * 1024;
 const MAX_REPORT_ATTACHMENT_TOTAL_SIZE = 50 * 1024 * 1024;
 const REPORT_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "report-attachments");
+const APPEAL_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "appeal-attachments");
 
 db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE left_at IS NULL").run();
 db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE status = 'active' AND broadcaster_id IS NOT NULL").run();
 fs.mkdirSync(REPORT_ATTACHMENT_DIRECTORY, { recursive: true });
+fs.mkdirSync(APPEAL_ATTACHMENT_DIRECTORY, { recursive: true });
 
 const reportAttachmentTypes = new Set([
   "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
   "video/mp4", "video/quicktime", "video/webm",
 ]);
-const reportAttachmentUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, REPORT_ATTACHMENT_DIRECTORY),
-    filename: (_req, _file, callback) => callback(null, crypto.randomUUID()),
-  }),
-  limits: {
-    fileSize: MAX_REPORT_ATTACHMENT_FILE_SIZE,
-    files: MAX_REPORT_ATTACHMENT_FILES,
-    fields: 4,
-    fieldSize: 4000,
-    parts: MAX_REPORT_ATTACHMENT_FILES + 4,
-  },
-  fileFilter: (_req, file, callback) => {
-    if (!reportAttachmentTypes.has(file.mimetype)) {
-      return callback(Object.assign(
-        new Error("Anexe somente imagens ou vídeos nos formatos JPEG, PNG, GIF, WebP, AVIF, MP4, MOV ou WebM."),
-        { status: 400 },
-      ));
-    }
-    return callback(null, true);
-  },
-});
+function createAttachmentUpload(directory) {
+  return multer({
+    storage: multer.diskStorage({
+      destination: (_req, _file, callback) => callback(null, directory),
+      filename: (_req, _file, callback) => callback(null, crypto.randomUUID()),
+    }),
+    limits: {
+      fileSize: MAX_REPORT_ATTACHMENT_FILE_SIZE,
+      files: MAX_REPORT_ATTACHMENT_FILES,
+      fields: 4,
+      fieldSize: 4000,
+      parts: MAX_REPORT_ATTACHMENT_FILES + 4,
+    },
+    fileFilter: (_req, file, callback) => {
+      if (!reportAttachmentTypes.has(file.mimetype)) {
+        return callback(Object.assign(
+          new Error("Anexe somente imagens ou vídeos nos formatos JPEG, PNG, GIF, WebP, AVIF, MP4, MOV ou WebM."),
+          { status: 400 },
+        ));
+      }
+      return callback(null, true);
+    },
+  });
+}
+const reportAttachmentUpload = createAttachmentUpload(REPORT_ATTACHMENT_DIRECTORY);
+const appealAttachmentUpload = createAttachmentUpload(APPEAL_ATTACHMENT_DIRECTORY);
 
 function managedRoleIds(guildId) {
   const savedRoleIds = db.prepare(
@@ -95,7 +101,8 @@ app.use(helmet({
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com"],
-      imgSrc: ["'self'", "data:", "https://cdn.discordapp.com", "https://media.discordapp.net"],
+      imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com", "https://media.discordapp.net"],
+      mediaSrc: ["'self'", "blob:"],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
@@ -249,23 +256,27 @@ function apiError(res, error) {
   return res.status(status).json({ error: status >= 500 ? "Erro interno. Tente novamente." : error.message });
 }
 
-function receiveReportAttachments(req, res, next) {
-  reportAttachmentUpload.array("attachments", MAX_REPORT_ATTACHMENT_FILES)(req, res, (error) => {
+function receiveAttachments(upload) {
+  return (req, res, next) => upload.array("attachments", MAX_REPORT_ATTACHMENT_FILES)(req, res, (error) => {
     if (!error) return next();
-    if (error instanceof multer.MulterError) {
-      const tooLarge = ["LIMIT_FILE_SIZE", "LIMIT_FILE_COUNT"].includes(error.code);
-      return res.status(tooLarge ? 413 : 400).json({
-        error: tooLarge
-          ? "Envie até 5 arquivos, com no máximo 25 MB por arquivo e 50 MB no total."
-          : "Não foi possível processar os anexos enviados.",
-      });
-    }
-    if (error.status === 400) return res.status(400).json({ error: error.message });
-    return next(error);
+    void removePendingFiles(req.files || [], "envio").then(() => {
+      if (error instanceof multer.MulterError) {
+        const tooLarge = ["LIMIT_FILE_SIZE", "LIMIT_FILE_COUNT"].includes(error.code);
+        return res.status(tooLarge ? 413 : 400).json({
+          error: tooLarge
+            ? "Envie até 5 arquivos, com no máximo 25 MB por arquivo e 50 MB no total."
+            : "Não foi possível processar os anexos enviados.",
+        });
+      }
+      if (error.status === 400) return res.status(400).json({ error: error.message });
+      return next(error);
+    }).catch(next);
   });
 }
+const receiveReportAttachments = receiveAttachments(reportAttachmentUpload);
+const receiveAppealAttachments = receiveAttachments(appealAttachmentUpload);
 
-function isValidReportAttachment(file, signature) {
+function isValidMediaAttachment(file, signature) {
   const startsWith = (...bytes) => bytes.every((byte, index) => signature[index] === byte);
   const isFtyp = signature.length >= 12 && signature.toString("ascii", 4, 8) === "ftyp";
   switch (file.mimetype) {
@@ -284,18 +295,66 @@ function isValidReportAttachment(file, signature) {
   }
 }
 
-async function removePendingReportFiles(files) {
+async function removePendingFiles(files, context) {
   await Promise.all(files.map(async (file) => {
     try {
       await fsPromises.unlink(file.path);
     } catch (error) {
-      if (error.code !== "ENOENT") console.error("Falha ao remover anexo temporário de denúncia:", error);
+      if (error.code !== "ENOENT") console.error(`Falha ao remover anexo temporário de ${context}:`, error);
     }
   }));
 }
 
-function cleanReportAttachmentName(name) {
+async function removePendingReportFiles(files) {
+  await removePendingFiles(files, "denúncia");
+}
+
+async function removePendingAppealFiles(files) {
+  await removePendingFiles(files, "apelação");
+}
+
+function cleanAttachmentName(name) {
   return path.basename(name).replace(/[\\/]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 150) || "anexo";
+}
+
+function sendAppealAttachment(res, attachment) {
+  if (!/^[\da-f-]{36}$/i.test(attachment.storage_name) || !reportAttachmentTypes.has(attachment.content_type)) {
+    return res.status(404).json({ error: "Anexo não encontrado." });
+  }
+  const fallbackName = attachment.original_name.replace(/[^\x20-\x7e]|["\\;]/g, "_");
+  res.set({
+    "Cache-Control": "private, no-store",
+    "Content-Type": attachment.content_type,
+    "Content-Disposition": `inline; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(attachment.original_name)}`,
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.sendFile(attachment.storage_name, { root: APPEAL_ATTACHMENT_DIRECTORY }, (error) => {
+    if (!error) return;
+    if (res.headersSent) {
+      console.error("Falha ao transmitir anexo privado de apelação:", error);
+      return res.destroy(error);
+    }
+    if (error.statusCode === 404) return res.status(404).json({ error: "Anexo não encontrado." });
+    return apiError(res, error);
+  });
+}
+
+async function validateAppealAttachments(files) {
+  if (files.reduce((total, file) => total + file.size, 0) > MAX_REPORT_ATTACHMENT_TOTAL_SIZE) {
+    throw Object.assign(new Error("Os anexos ultrapassam o limite total de 50 MB."), { status: 413 });
+  }
+  for (const file of files) {
+    const handle = await fsPromises.open(file.path, "r");
+    const signature = Buffer.alloc(16);
+    try {
+      await handle.read(signature, 0, signature.length, 0);
+    } finally {
+      await handle.close();
+    }
+    if (!isValidMediaAttachment(file, signature)) {
+      throw Object.assign(new Error(`O arquivo "${cleanAttachmentName(file.originalname)}" não corresponde ao formato informado.`), { status: 400 });
+    }
+  }
 }
 
 async function saveReportMessage({
@@ -318,8 +377,8 @@ async function saveReportMessage({
       } finally {
         await handle.close();
       }
-      if (!isValidReportAttachment(file, signature)) {
-        throw Object.assign(new Error(`O arquivo "${cleanReportAttachmentName(file.originalname)}" não corresponde ao formato informado.`), { status: 400 });
+      if (!isValidMediaAttachment(file, signature)) {
+        throw Object.assign(new Error(`O arquivo "${cleanAttachmentName(file.originalname)}" não corresponde ao formato informado.`), { status: 400 });
       }
     }
     const createMessage = db.transaction(() => {
@@ -357,7 +416,7 @@ async function saveReportMessage({
         VALUES (?, ?, ?, ?, ?, ?, ?)
       `);
       for (const file of files) {
-        insertAttachment.run(reportId, messageId, actorId, cleanReportAttachmentName(file.originalname),
+        insertAttachment.run(reportId, messageId, actorId, cleanAttachmentName(file.originalname),
           file.mimetype, file.size, file.filename);
       }
       db.prepare(`
@@ -1004,55 +1063,107 @@ app.patch("/api/reports/:id", mutating, authenticateStaff("reports.manage"), asy
 app.get("/api/appeal/cases", authenticateAppealUser(), (req, res) => {
   const cases = db.prepare(`
     SELECT a.id, a.action, a.reason, a.duration_ms, a.evidence_url, a.created_at,
-      p.status AS appeal_status, p.decision, p.reviewed_at
+      p.id AS appeal_id, p.status AS appeal_status, p.decision, p.reviewed_at,
+      p.reversal_status, p.reversal_action_id
     FROM moderation_actions a
     LEFT JOIN moderation_appeals p ON p.guild_id = a.guild_id AND p.action_id = a.id
     WHERE a.guild_id = ? AND a.target_id = ?
       AND a.action IN ('ban', 'kick', 'timeout', 'warn')
     ORDER BY a.id DESC LIMIT 50
   `).all(req.appealUser.guildId, req.appealUser.user.id);
-  res.json({ cases });
+  const appealIds = cases.map((item) => item.appeal_id).filter(Boolean);
+  const attachmentsByAppeal = new Map();
+  if (appealIds.length) {
+    const attachments = db.prepare(`
+      SELECT id, appeal_id, original_name, content_type, file_size
+      FROM moderation_appeal_attachments
+      WHERE guild_id = ? AND appeal_id IN (${appealIds.map(() => "?").join(",")})
+      ORDER BY id
+    `).all(req.appealUser.guildId, ...appealIds);
+    for (const attachment of attachments) {
+      const current = attachmentsByAppeal.get(attachment.appeal_id) || [];
+      current.push(attachment);
+      attachmentsByAppeal.set(attachment.appeal_id, current);
+    }
+  }
+  res.json({
+    cases: cases.map((item) => ({
+      ...item,
+      attachments: attachmentsByAppeal.get(item.appeal_id) || [],
+    })),
+  });
 });
 
-app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(), (req, res) => {
-  const actionId = Number(req.body.actionId);
-  const statement = typeof req.body.statement === "string" ? req.body.statement.trim() : "";
-  if (!Number.isSafeInteger(actionId) || actionId < 1 || statement.length < 20 || statement.length > 2000) {
-    return res.status(400).json({ error: "Selecione uma punição e escreva uma contestação entre 20 e 2.000 caracteres." });
-  }
-  const moderation = db.prepare(`
-    SELECT id, target_id, target_tag, action FROM moderation_actions
-    WHERE id = ? AND guild_id = ? AND target_id = ? AND action IN ('ban', 'kick', 'timeout', 'warn')
-  `).get(actionId, req.appealUser.guildId, req.appealUser.user.id);
-  if (!moderation) return res.status(404).json({ error: "Punição não encontrada para esta conta." });
-  const existing = db.prepare("SELECT id FROM moderation_appeals WHERE guild_id = ? AND action_id = ?")
-    .get(req.appealUser.guildId, actionId);
-  if (existing) return res.status(409).json({ error: "Esta punição já possui uma apelação registrada." });
-  const createAppeal = db.transaction(() => {
-    const result = db.prepare(`
-      INSERT INTO moderation_appeals
-        (guild_id, action_id, member_id, member_tag, member_avatar, statement)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(req.appealUser.guildId, actionId, req.appealUser.user.id,
-        req.appealUser.user.tag, req.session.discordAvatar || null, statement);
-    recordActivity({
-      guildId: req.appealUser.guildId,
-      actorId: req.appealUser.user.id,
-      actorTag: req.appealUser.user.tag,
-      targetId: String(actionId),
-      targetTag: `Caso #${actionId} · ${moderation.action}`,
-      action: "appeal_submitted",
-      reason: `Apelação #${Number(result.lastInsertRowid)} enviada.`,
+app.get("/api/appeal/cases/:appealId/attachments/:attachmentId", authenticateAppealUser(), asyncRoute(async (req, res) => {
+  const attachment = db.prepare(`
+    SELECT f.storage_name, f.content_type, f.original_name
+    FROM moderation_appeal_attachments f
+    JOIN moderation_appeals p ON p.id = f.appeal_id AND p.guild_id = f.guild_id
+    WHERE f.id = ? AND f.appeal_id = ? AND f.guild_id = ? AND p.member_id = ?
+  `).get(req.params.attachmentId, req.params.appealId,
+    req.appealUser.guildId, req.appealUser.user.id);
+  if (!attachment) return res.status(404).json({ error: "Anexo não encontrado." });
+  sendAppealAttachment(res, attachment);
+}));
+
+app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(), receiveAppealAttachments, asyncRoute(async (req, res) => {
+  const files = req.files || [];
+  let filesSaved = false;
+  try {
+    const actionId = Number(req.body.actionId);
+    const statement = typeof req.body.statement === "string" ? req.body.statement.trim() : "";
+    if (!Number.isSafeInteger(actionId) || actionId < 1 || statement.length < 20 || statement.length > 2000) {
+      return res.status(400).json({ error: "Selecione uma punição e escreva uma contestação entre 20 e 2.000 caracteres." });
+    }
+    const moderation = db.prepare(`
+      SELECT id, target_id, target_tag, action FROM moderation_actions
+      WHERE id = ? AND guild_id = ? AND target_id = ? AND action IN ('ban', 'kick', 'timeout', 'warn')
+    `).get(actionId, req.appealUser.guildId, req.appealUser.user.id);
+    if (!moderation) return res.status(404).json({ error: "Punição não encontrada para esta conta." });
+    const existing = db.prepare("SELECT id FROM moderation_appeals WHERE guild_id = ? AND action_id = ?")
+      .get(req.appealUser.guildId, actionId);
+    if (existing) return res.status(409).json({ error: "Esta punição já possui uma apelação registrada." });
+
+    await validateAppealAttachments(files);
+    const createAppeal = db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO moderation_appeals
+          (guild_id, action_id, member_id, member_tag, member_avatar, statement)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(req.appealUser.guildId, actionId, req.appealUser.user.id,
+          req.appealUser.user.tag, req.session.discordAvatar || null, statement);
+      const id = Number(result.lastInsertRowid);
+      const insertAttachment = db.prepare(`
+        INSERT INTO moderation_appeal_attachments
+          (appeal_id, guild_id, uploader_id, original_name, content_type, file_size, storage_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const file of files) {
+        insertAttachment.run(id, req.appealUser.guildId, req.appealUser.user.id,
+          cleanAttachmentName(file.originalname), file.mimetype, file.size, file.filename);
+      }
+      recordActivity({
+        guildId: req.appealUser.guildId,
+        actorId: req.appealUser.user.id,
+        actorTag: req.appealUser.user.tag,
+        targetId: String(actionId),
+        targetTag: `Caso #${actionId} · ${moderation.action}`,
+        action: "appeal_submitted",
+        reason: `Apelação #${id} enviada.`,
+      });
+      return id;
     });
-    return Number(result.lastInsertRowid);
-  });
-  const id = createAppeal();
-  void client.guilds.fetch(req.appealUser.guildId).then((guild) => notifyStaff(guild, db,
-    `Nova apelação #${id} para o caso #${actionId} (${moderation.action}), enviada por ${req.appealUser.user.tag}.`))
-    .catch((error) => console.error(`Falha ao notificar sobre a apelação #${id}:`, error));
-  events.emit("update", { type: "appeal", id, status: "pending" });
-  res.status(201).json({ id });
-});
+    const id = createAppeal();
+    filesSaved = true;
+    void client.guilds.fetch(req.appealUser.guildId).then((guild) => notifyStaff(guild, db,
+      `Nova apelação #${id} para o caso #${actionId} (${moderation.action}), enviada por ${req.appealUser.user.tag}.`))
+      .catch((error) => console.error(`Falha ao notificar sobre a apelação #${id}:`, error));
+    events.emit("update", { type: "appeal", id, status: "pending" });
+    res.status(201).json({ id });
+  } finally {
+    if (!filesSaved) await removePendingAppealFiles(files);
+  }
+}));
 
 app.get("/api/appeals", authenticateStaff("appeals.manage"), (req, res) => {
   let filters;
@@ -1062,13 +1173,31 @@ app.get("/api/appeals", authenticateStaff("appeals.manage"), (req, res) => {
     if (error instanceof AppealFilterError) return res.status(error.status).json({ error: error.message });
     throw error;
   }
-  const result = listAppeals(db, req.staff.guild.id, filters);
+  const result = listAppeals(db, req.staff.guild.id, filters, req.staff.user.id);
+  const appealIds = result.appeals.map((appeal) => appeal.id);
+  const attachmentsByAppeal = new Map();
+  if (appealIds.length) {
+    const attachments = db.prepare(`
+      SELECT id, appeal_id, original_name, content_type, file_size
+      FROM moderation_appeal_attachments
+      WHERE guild_id = ? AND appeal_id IN (${appealIds.map(() => "?").join(",")})
+      ORDER BY id
+    `).all(req.staff.guild.id, ...appealIds);
+    for (const attachment of attachments) {
+      const current = attachmentsByAppeal.get(attachment.appeal_id) || [];
+      current.push(attachment);
+      attachmentsByAppeal.set(attachment.appeal_id, current);
+    }
+  }
   res.json({
     ...result,
+    metrics: getAppealMetrics(db, req.staff.guild.id, req.staff.user.id),
     appeals: result.appeals.map((appeal) => {
       const cachedUser = client.users.cache.get(appeal.member_id);
       return {
         ...appeal,
+        note_count: req.staff.access.can("appeals.notes") ? appeal.note_count : null,
+        attachments: attachmentsByAppeal.get(appeal.id) || [],
         member_avatar: appeal.member_avatar
           || cachedUser?.displayAvatarURL({ size: 128, extension: "png" })
           || defaultDiscordAvatarUrl(appeal.member_id),
@@ -1076,6 +1205,138 @@ app.get("/api/appeals", authenticateStaff("appeals.manage"), (req, res) => {
     }),
   });
 });
+
+app.get("/api/appeals/staff", authenticateStaff("appeals.assign"), asyncRoute(async (req, res) => {
+  let members = req.staff.guild.members.cache;
+  if (members.size < req.staff.guild.memberCount) {
+    members = await req.staff.guild.members.fetch();
+  }
+  const eligibleRoleIds = managedRoleIds(req.staff.guild.id).filter((roleId) => {
+    const permissions = roleDefinition(roleId, db, req.staff.guild.id)?.permissions || [];
+    return permissions.includes("*") || permissions.includes("appeals.manage");
+  });
+  const staff = new Map();
+  for (const roleId of eligibleRoleIds) {
+    for (const member of members.values()) {
+      if (!member.roles.cache.has(roleId)) continue;
+      staff.set(member.id, {
+        id: member.id,
+        tag: member.user.tag,
+        displayName: member.displayName,
+      });
+    }
+  }
+  res.json({ staff: [...staff.values()].sort((a, b) => a.displayName.localeCompare(b.displayName)) });
+}));
+
+app.get("/api/appeals/:id/attachments/:attachmentId", authenticateStaff("appeals.manage"), (req, res) => {
+  const attachment = db.prepare(`
+    SELECT storage_name, content_type, original_name
+    FROM moderation_appeal_attachments
+    WHERE id = ? AND appeal_id = ? AND guild_id = ?
+  `).get(req.params.attachmentId, req.params.id, req.staff.guild.id);
+  if (!attachment) return res.status(404).json({ error: "Anexo não encontrado." });
+  sendAppealAttachment(res, attachment);
+});
+
+app.get("/api/appeals/:id/notes", authenticateStaff("appeals.notes"), (req, res) => {
+  const appeal = db.prepare("SELECT id FROM moderation_appeals WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!appeal) return res.status(404).json({ error: "Apelação não encontrada." });
+  const notes = db.prepare(`
+    SELECT id, actor_id, actor_tag, note, created_at
+    FROM moderation_appeal_notes
+    WHERE appeal_id = ? AND guild_id = ?
+    ORDER BY id
+  `).all(appeal.id, req.staff.guild.id);
+  res.json({ notes });
+});
+
+app.post("/api/appeals/:id/notes", mutating, authenticateStaff("appeals.notes"), (req, res) => {
+  const appeal = db.prepare("SELECT id, member_id, member_tag FROM moderation_appeals WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!appeal) return res.status(404).json({ error: "Apelação não encontrada." });
+  const note = typeof req.body.note === "string" ? req.body.note.trim() : "";
+  if (!note || note.length > 2000) {
+    return res.status(400).json({ error: "Escreva uma nota interna com até 2.000 caracteres." });
+  }
+  const createNote = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO moderation_appeal_notes (appeal_id, guild_id, actor_id, actor_tag, note)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(appeal.id, req.staff.guild.id, req.staff.user.id, req.staff.user.tag, note);
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: appeal.member_id,
+      targetTag: appeal.member_tag,
+      action: "appeal_note",
+      reason: `Nota interna adicionada à apelação #${appeal.id}.`,
+    });
+    return Number(result.lastInsertRowid);
+  });
+  const id = createNote();
+  events.emit("update", { type: "appeal", id: appeal.id, action: "note" });
+  res.status(201).json({ id });
+});
+
+app.patch("/api/appeals/:id/assignment", mutating, authenticateStaff("appeals.assign"), asyncRoute(async (req, res) => {
+  const appeal = db.prepare("SELECT * FROM moderation_appeals WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!appeal) return res.status(404).json({ error: "Apelação não encontrada." });
+  if (appeal.status !== "pending") return res.status(409).json({ error: "Só é possível atribuir apelações pendentes." });
+  if (typeof req.body.assigneeId !== "string") {
+    return res.status(400).json({ error: "Informe um responsável válido ou deixe a apelação sem atribuição." });
+  }
+  const assigneeId = req.body.assigneeId.trim();
+  let assignee = null;
+  if (assigneeId) {
+    let members = req.staff.guild.members.cache;
+    if (members.size < req.staff.guild.memberCount) members = await req.staff.guild.members.fetch();
+    assignee = members.get(assigneeId);
+    if (!assignee) return res.status(400).json({ error: "O responsável escolhido não pertence à equipe elegível." });
+    const eligibleRoleIds = managedRoleIds(req.staff.guild.id).filter((roleId) => {
+      const permissions = roleDefinition(roleId, db, req.staff.guild.id)?.permissions || [];
+      return permissions.includes("*") || permissions.includes("appeals.manage");
+    });
+    if (!eligibleRoleIds.some((roleId) => assignee.roles.cache.has(roleId))) {
+      return res.status(400).json({ error: "O responsável escolhido não possui acesso à fila de apelações." });
+    }
+  }
+  if (appeal.assignee_id === (assignee?.id || null)) return res.json({ ok: true });
+
+  const assignAppeal = db.transaction(() => {
+    const update = db.prepare(`
+      UPDATE moderation_appeals
+      SET assignee_id = ?, assignee_tag = ?, assigned_at = CASE WHEN ? IS NULL THEN NULL ELSE datetime('now') END
+      WHERE id = ? AND guild_id = ? AND status = 'pending'
+    `).run(assignee?.id || null, assignee?.user.tag || null, assignee?.id || null,
+      appeal.id, req.staff.guild.id);
+    if (update.changes !== 1) {
+      throw Object.assign(new Error("A apelação deixou de estar pendente antes da atualização."), { status: 409 });
+    }
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: appeal.member_id,
+      targetTag: appeal.member_tag,
+      action: "appeal_assigned",
+      reason: assignee
+        ? `Apelação #${appeal.id} atribuída a ${assignee.user.tag}.`
+        : `Atribuição removida da apelação #${appeal.id}.`,
+    });
+  });
+  assignAppeal();
+  events.emit("update", {
+    type: "appeal",
+    id: appeal.id,
+    action: "assignment",
+    assigneeId: assignee?.id || null,
+  });
+  res.json({ ok: true });
+}));
 
 app.patch("/api/appeals/:id", mutating, authenticateStaff("appeals.manage"), asyncRoute(async (req, res) => {
   const appeal = db.prepare("SELECT * FROM moderation_appeals WHERE id = ? AND guild_id = ?")
@@ -1115,6 +1376,93 @@ app.patch("/api/appeals/:id", mutating, authenticateStaff("appeals.manage"), asy
     console.error(`Não foi possível notificar o membro sobre a apelação #${appeal.id}:`, error);
   }
   res.json({ ok: true });
+}));
+
+app.post("/api/appeals/:id/reverse", mutating, authenticateStaff("appeals.reverse"), asyncRoute(async (req, res) => {
+  const appeal = db.prepare(`
+    SELECT p.*, a.action, a.id AS moderation_id
+    FROM moderation_appeals p
+    JOIN moderation_actions a ON a.id = p.action_id AND a.guild_id = p.guild_id
+    WHERE p.id = ? AND p.guild_id = ?
+  `).get(req.params.id, req.staff.guild.id);
+  if (!appeal) return res.status(404).json({ error: "Apelação não encontrada." });
+  if (appeal.status !== "accepted") return res.status(409).json({ error: "Apenas apelações aceitas podem reverter uma punição." });
+  if (appeal.reversal_action_id || appeal.reversal_status === "completed") {
+    return res.status(409).json({ error: "A punição desta apelação já foi revertida." });
+  }
+  if (appeal.reversal_status === "processing") {
+    return res.status(409).json({ error: "A reversão desta punição já está em andamento." });
+  }
+  const reverseActions = {
+    ban: { action: "unban", permission: "moderation.ban" },
+    timeout: { action: "untimeout", permission: "moderation.timeout" },
+    warn: { action: "unwarn", permission: "moderation.warn" },
+  };
+  const reversal = reverseActions[appeal.action];
+  if (!reversal) {
+    return res.status(400).json({ error: "Expulsões não podem ser desfeitas automaticamente; o membro precisa retornar por convite." });
+  }
+  if (!req.staff.access.can(reversal.permission)) {
+    return res.status(403).json({ error: "Seu cargo também precisa da permissão correspondente para reverter esta punição." });
+  }
+  const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : "";
+  if (reason.length < 5 || reason.length > 950) {
+    return res.status(400).json({ error: "Informe uma justificativa entre 5 e 950 caracteres." });
+  }
+  const claim = db.prepare(`
+    UPDATE moderation_appeals SET reversal_status = 'processing'
+    WHERE id = ? AND guild_id = ? AND status = 'accepted'
+      AND reversal_action_id IS NULL AND (reversal_status IS NULL OR reversal_status = '')
+  `).run(appeal.id, req.staff.guild.id);
+  if (claim.changes !== 1) return res.status(409).json({ error: "A reversão já foi iniciada por outro responsável." });
+
+  let result;
+  try {
+    result = await applyModeration({
+      guild: req.staff.guild,
+      actor: req.staff.member,
+      actorAccess: req.staff.access,
+      action: reversal.action,
+      targetId: appeal.member_id,
+      relatedId: appeal.action === "warn" ? appeal.moderation_id : undefined,
+      reason: `Reversão da apelação #${appeal.id}: ${reason}`,
+    });
+  } catch (error) {
+    db.prepare(`
+      UPDATE moderation_appeals SET reversal_status = NULL
+      WHERE id = ? AND guild_id = ? AND reversal_status = 'processing'
+    `).run(appeal.id, req.staff.guild.id);
+    throw error;
+  }
+
+  const completeReversal = db.transaction(() => {
+    db.prepare(`
+      UPDATE moderation_appeals
+      SET reversal_status = 'completed', reversal_action_id = ?
+      WHERE id = ? AND guild_id = ? AND reversal_status = 'processing'
+    `).run(result.id, appeal.id, req.staff.guild.id);
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: appeal.member_id,
+      targetTag: appeal.member_tag,
+      action: "appeal_reversal",
+      reason: `Punição da apelação #${appeal.id} revertida (${reversal.action}): ${reason}`,
+    });
+  });
+  completeReversal();
+  events.emit("update", { type: "appeal", id: appeal.id, action: "reversal" });
+  try {
+    const user = await client.users.fetch(appeal.member_id);
+    await user.send({
+      content: `A punição do caso #${appeal.action_id} foi revertida após a revisão da apelação #${appeal.id}.`,
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    console.error(`Não foi possível notificar o membro sobre a reversão da apelação #${appeal.id}:`, error);
+  }
+  res.json({ ok: true, action: reversal.action, moderationActionId: result.id });
 }));
 
 app.get("/api/events", authenticateStaff(), (req, res) => {
@@ -1190,13 +1538,7 @@ app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
   const openTickets = canManageTickets ? db.prepare(
     "SELECT COUNT(*) AS count FROM tickets WHERE guild_id = ? AND status = 'open'",
   ).get(guildId).count : null;
-  const pendingAppeals = canReviewAppeals ? db.prepare(
-    "SELECT COUNT(*) AS count FROM moderation_appeals WHERE guild_id = ? AND status = 'pending'",
-  ).get(guildId).count : null;
-  const overdueAppeals = canReviewAppeals ? db.prepare(`
-    SELECT COUNT(*) AS count FROM moderation_appeals
-    WHERE guild_id = ? AND status = 'pending' AND created_at <= datetime('now', '-30 minutes')
-  `).get(guildId).count : null;
+  const appealMetrics = canReviewAppeals ? getAppealMetrics(db, guildId, req.staff.user.id) : null;
   const pendingReports = canReviewReports ? db.prepare(`
     SELECT COUNT(*) AS count FROM member_reports
     WHERE guild_id = ? AND conversation_status != 'closed'
@@ -1231,8 +1573,12 @@ app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
     `).get(guildId).count,
     timeouts: count("timeout"),
     openTickets,
-    pendingAppeals,
-    overdueAppeals,
+    pendingAppeals: appealMetrics?.pending ?? null,
+    overdueAppeals: appealMetrics?.overdue ?? null,
+    unassignedAppeals: appealMetrics?.unassigned ?? null,
+    assignedToMeAppeals: appealMetrics?.assignedToMe ?? null,
+    reviewedAppealsLast30Days: appealMetrics?.reviewedLast30Days ?? null,
+    averageAppealReviewMinutes: appealMetrics?.averageReviewMinutes ?? null,
     pendingReports,
     awaitingStaffReports,
     overdueStaffReports,
@@ -1386,13 +1732,15 @@ app.post("/api/moderation", mutating, moderationLimiter, authenticateStaff(), as
 app.get("/api/logs", authenticateStaff("logs.read"), (req, res) => {
   const filters = ["guild_id = ?"];
   const parameters = [req.staff.guild.id];
+  if (!req.staff.access.can("appeals.manage")) filters.push("substr(action, 1, 7) != 'appeal_'");
   const action = typeof req.query.action === "string" ? req.query.action : "";
   if (action && [
     "ban", "unban", "kick", "timeout", "untimeout", "warn", "unwarn",
     "member_join", "member_leave", "role_change", "role_permissions_change",
     "server_settings_change", "ticket_open", "ticket_claim", "ticket_close",
     "ticket_reopen", "ticket_note", "member_note",
-    "appeal_submitted", "appeal_decision", "timeout_expired", "timeout_removed_external",
+    "appeal_submitted", "appeal_decision", "appeal_assigned", "appeal_note", "appeal_reversal",
+    "timeout_expired", "timeout_removed_external",
     "report_message",
     "stream_schedule_created", "stream_schedule_cancelled", "stream_schedule_live",
     "raid_lockdown_start", "raid_lockdown_end",

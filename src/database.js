@@ -95,12 +95,41 @@ db.exec(`
     reviewer_id TEXT,
     reviewer_tag TEXT,
     decision TEXT,
+    assignee_id TEXT,
+    assignee_tag TEXT,
+    assigned_at TEXT,
+    reversal_status TEXT,
+    reversal_action_id INTEGER REFERENCES moderation_actions(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     reviewed_at TEXT,
     UNIQUE(guild_id, action_id)
   );
   CREATE INDEX IF NOT EXISTS moderation_appeals_queue
     ON moderation_appeals(guild_id, status, created_at DESC);
+  CREATE TABLE IF NOT EXISTS moderation_appeal_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appeal_id INTEGER NOT NULL REFERENCES moderation_appeals(id) ON DELETE CASCADE,
+    guild_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    actor_tag TEXT NOT NULL,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS moderation_appeal_notes_thread
+    ON moderation_appeal_notes(guild_id, appeal_id, created_at);
+  CREATE TABLE IF NOT EXISTS moderation_appeal_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appeal_id INTEGER NOT NULL REFERENCES moderation_appeals(id) ON DELETE CASCADE,
+    guild_id TEXT NOT NULL,
+    uploader_id TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    storage_name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS moderation_appeal_attachments_thread
+    ON moderation_appeal_attachments(guild_id, appeal_id, id);
   CREATE TABLE IF NOT EXISTS member_reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id TEXT NOT NULL,
@@ -256,6 +285,11 @@ db.exec(`
 for (const [table, column, definition] of [
   ["moderation_actions", "evidence_url", "TEXT"],
   ["moderation_appeals", "member_avatar", "TEXT"],
+  ["moderation_appeals", "assignee_id", "TEXT"],
+  ["moderation_appeals", "assignee_tag", "TEXT"],
+  ["moderation_appeals", "assigned_at", "TEXT"],
+  ["moderation_appeals", "reversal_status", "TEXT"],
+  ["moderation_appeals", "reversal_action_id", "INTEGER"],
   ["tickets", "first_response_at", "TEXT"],
   ["tickets", "last_member_message_at", "TEXT"],
   ["tickets", "last_staff_message_at", "TEXT"],
@@ -270,6 +304,8 @@ for (const [table, column, definition] of [
 
 db.exec(`CREATE INDEX IF NOT EXISTS member_reports_conversation_queue
   ON member_reports(guild_id, conversation_status, updated_at DESC)`);
+db.exec(`CREATE INDEX IF NOT EXISTS moderation_appeals_assignee
+  ON moderation_appeals(guild_id, status, assignee_id, created_at DESC)`);
 
 db.exec(`
   UPDATE member_reports SET updated_at = created_at WHERE updated_at = '';
