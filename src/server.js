@@ -252,21 +252,13 @@ const authenticateGuildMember = () => asyncRoute(async (req, res, next) => {
 
 const authenticateAppealUser = () => asyncRoute(async (req, res, next) => {
   if (!req.session.discordId) return res.status(401).json({ error: "Entre com o Discord para continuar." });
-  if (!client.isReady()) return res.status(503).json({ error: "O bot Discord está desconectado." });
-  const guild = await client.guilds.fetch(GUILD_ID);
-  let member = null;
-  try {
-    member = await fetchVerifiedMember(guild, req.session.discordId);
-  } catch (error) {
-    if (![10007, 10013].includes(error.code)) throw error;
-  }
-  const user = member?.user || {
+  if (!GUILD_ID) return res.status(503).json({ error: "O servidor Discord não está configurado." });
+  const user = {
     id: req.session.discordId,
     tag: req.session.discordTag || req.session.discordId,
     username: req.session.discordUsername || req.session.discordId,
-    displayAvatarURL: () => req.session.discordAvatar || null,
   };
-  req.appealUser = { guild, member, user };
+  req.appealUser = { guildId: GUILD_ID, user };
   return next();
 });
 
@@ -506,9 +498,7 @@ app.get("/api/appeal/session", authenticateAppealUser(), (req, res) => {
     user: {
       id: req.appealUser.user.id,
       username: req.appealUser.user.username,
-      avatar: req.appealUser.user.displayAvatarURL
-        ? req.appealUser.user.displayAvatarURL({ size: 96, extension: "png" })
-        : req.session.discordAvatar,
+      avatar: req.session.discordAvatar,
     },
     csrf: req.session.csrf,
   });
@@ -635,7 +625,7 @@ app.get("/api/appeal/cases", authenticateAppealUser(), (req, res) => {
     WHERE a.guild_id = ? AND a.target_id = ?
       AND a.action IN ('ban', 'kick', 'timeout', 'warn')
     ORDER BY a.id DESC LIMIT 50
-  `).all(req.appealUser.guild.id, req.appealUser.user.id);
+  `).all(req.appealUser.guildId, req.appealUser.user.id);
   res.json({ cases });
 });
 
@@ -648,19 +638,19 @@ app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(),
   const moderation = db.prepare(`
     SELECT id, target_id, target_tag, action FROM moderation_actions
     WHERE id = ? AND guild_id = ? AND target_id = ? AND action IN ('ban', 'kick', 'timeout', 'warn')
-  `).get(actionId, req.appealUser.guild.id, req.appealUser.user.id);
+  `).get(actionId, req.appealUser.guildId, req.appealUser.user.id);
   if (!moderation) return res.status(404).json({ error: "Punição não encontrada para esta conta." });
   const existing = db.prepare("SELECT id FROM moderation_appeals WHERE guild_id = ? AND action_id = ?")
-    .get(req.appealUser.guild.id, actionId);
+    .get(req.appealUser.guildId, actionId);
   if (existing) return res.status(409).json({ error: "Esta punição já possui uma apelação registrada." });
   const createAppeal = db.transaction(() => {
     const result = db.prepare(`
       INSERT INTO moderation_appeals (guild_id, action_id, member_id, member_tag, statement)
       VALUES (?, ?, ?, ?, ?)
-    `).run(req.appealUser.guild.id, actionId, req.appealUser.user.id,
+    `).run(req.appealUser.guildId, actionId, req.appealUser.user.id,
         req.appealUser.user.tag, statement);
     recordActivity({
-      guildId: req.appealUser.guild.id,
+      guildId: req.appealUser.guildId,
       actorId: req.appealUser.user.id,
       actorTag: req.appealUser.user.tag,
       targetId: String(actionId),
@@ -671,8 +661,8 @@ app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(),
     return Number(result.lastInsertRowid);
   });
   const id = createAppeal();
-  void notifyStaff(req.appealUser.guild, db,
-    `Nova apelação #${id} para o caso #${actionId} (${moderation.action}), enviada por ${req.appealUser.user.tag}.`)
+  void client.guilds.fetch(req.appealUser.guildId).then((guild) => notifyStaff(guild, db,
+    `Nova apelação #${id} para o caso #${actionId} (${moderation.action}), enviada por ${req.appealUser.user.tag}.`))
     .catch((error) => console.error(`Falha ao notificar sobre a apelação #${id}:`, error));
   events.emit("update", { type: "appeal", id, status: "pending" });
   res.status(201).json({ id });
