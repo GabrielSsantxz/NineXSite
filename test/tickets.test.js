@@ -13,19 +13,54 @@ process.env.STAFF_ROLE_PERMISSIONS = JSON.stringify({
 });
 
 const db = require("../src/database");
-const { fetchTicketMessages, getTicketCategories, openTicket, setTicketStatus, updateTicketChannel } = require("../src/tickets");
+const {
+  addTicketParticipant,
+  fetchTicketMessages,
+  getTicketCategories,
+  openTicket,
+  processPendingTicketClosures,
+  setTicketStatus,
+  updateTicketChannel,
+} = require("../src/tickets");
 
 test("cria canal privado, registra o atendimento e permite reuso sem duplicar tickets", async () => {
   const permissions = [];
   let createdChannel;
+  const channelMessages = new Collection();
   const everyoneOverwrite = {
     deny: new Set([PermissionFlagsBits.ViewChannel]),
+    allow: new Set(),
+    id: "guild",
+  };
+  const requester = { id: "12345678901234567", tag: "member#1234", username: "Member Name" };
+  const ratingMessage = {
+    id: "rating-message",
+    channel: { id: "dm-channel" },
+  };
+  const dmMessage = {
+    ...ratingMessage,
+    edit: async (content) => { ratingMessage.edited = content; },
   };
   const guild = {
     id: "guild",
+    client: {
+      user: { id: "bot-id" },
+      channels: {
+        fetch: async (id) => (id === "dm-channel" ? {
+          messages: { fetch: async () => dmMessage },
+        } : null),
+      },
+      users: {
+        fetch: async () => ({ send: async () => dmMessage }),
+      },
+    },
     members: {
       me: { id: "bot-id", permissions: { has: () => true } },
-      fetch: async (id) => ({ id, user: { id, tag: "member#1234" } }),
+      fetch: async (id) => ({
+        id,
+        user: { id, tag: "member#1234" },
+        send: async () => dmMessage,
+      }),
     },
     roles: { cache: new Collection([["owner-role", { id: "owner-role" }]]) },
     channels: {
@@ -36,13 +71,53 @@ test("cria canal privado, registra o atendimento e permite reuso sem duplicar ti
           sent: [],
           send: async (message) => {
             createdChannel.sent.push(message);
-            return { id: `message-${createdChannel.sent.length}` };
+            const sent = {
+              id: `message-${createdChannel.sent.length}`,
+              ...message,
+              author: {
+                id: "bot-id",
+                username: "NineX",
+                displayAvatarURL: () => "",
+              },
+              createdAt: new Date(),
+              attachments: new Collection(),
+              embeds: [],
+              edit: async (content) => Object.assign(sent, content),
+            };
+            channelMessages.set(sent.id, sent);
+            return sent;
           },
           isTextBased: () => true,
           delete: async () => {},
+          permissionsFor: () => ({ has: () => true }),
+          messages: {
+            fetch: async (id) => {
+              if (typeof id === "string") return channelMessages.get(id) || null;
+              return channelMessages;
+            },
+          },
           permissionOverwrites: {
             cache: new Collection([["guild", everyoneOverwrite]]),
-            edit: async (userId, changes, reason) => permissions.push({ userId, changes, reason }),
+            edit: async (userId, changes, reason) => {
+              permissions.push({ userId, changes, reason });
+              const existing = createdChannel.permissionOverwrites.cache.get(userId) || {
+                id: userId,
+                allow: new Set(),
+                deny: new Set(),
+              };
+              for (const [permission, allowed] of Object.entries(changes)) {
+                const bit = PermissionFlagsBits[permission];
+                if (allowed) {
+                  existing.allow.add(bit);
+                  existing.deny.delete(bit);
+                } else {
+                  existing.deny.add(bit);
+                  existing.allow.delete(bit);
+                }
+              }
+              createdChannel.permissionOverwrites.cache.set(userId, existing);
+              return existing;
+            },
           },
         };
         createdChannel.options = options;
@@ -51,14 +126,10 @@ test("cria canal privado, registra o atendimento e permite reuso sem duplicar ti
       fetch: async (id) => (id === "ticket-channel" ? createdChannel : null),
     },
   };
-  const requester = { id: "12345678901234567", tag: "member#1234", username: "Member Name" };
-
   const ticket = await openTicket({
     guild,
     requester,
     subject: "Ajuda",
-    description: "Preciso de ajuda com meu acesso.",
-    attachments: [{ path: "ticket-attachment.png", discordName: "evidencia.png" }],
     db,
   });
   const record = db.prepare("SELECT * FROM tickets WHERE id = ?").get(ticket.id);
@@ -69,32 +140,50 @@ test("cria canal privado, registra o atendimento e permite reuso sem duplicar ti
   assert.equal(createdChannel.options.type, ChannelType.GuildText);
   assert.equal(createdChannel.options.name, "ticket-member-name");
   assert.equal(record.channel_id, createdChannel.id);
-  assert.deepEqual(publicOverwrite.deny, [PermissionFlagsBits.ViewChannel]);
+  assert.equal(record.control_message_id, "message-1");
+  assert.ok(publicOverwrite.deny.includes(PermissionFlagsBits.ViewChannel));
+  assert.ok(publicOverwrite.deny.includes(PermissionFlagsBits.SendMessages));
   assert.ok(staffOverwrite.allow.includes(PermissionFlagsBits.ViewChannel));
+  assert.ok(staffOverwrite.deny.includes(PermissionFlagsBits.SendMessages));
   assert.ok(createdChannel.sent[0].content.includes(`<@${requester.id}>`));
-  assert.equal(createdChannel.sent[1].content, "Preciso de ajuda com meu acesso.");
-  assert.deepEqual(createdChannel.sent[1].files, [{ attachment: "ticket-attachment.png", name: "evidencia.png" }]);
-  assert.equal(ticket.submissionMessageId, "message-2");
+  assert.equal(ticket.submissionMessageId, null);
 
   const duplicate = await openTicket({ guild, requester, subject: "Outro assunto", db });
   assert.equal(duplicate.existing, true);
   assert.equal(duplicate.id, ticket.id);
 
-  await updateTicketChannel(guild, record, "closed");
-  assert.equal(permissions[0].userId, requester.id);
-  assert.equal(permissions[0].changes.SendMessages, false);
+  await addTicketParticipant(guild, record, "staff-helper");
+  const participantPermission = permissions.filter((item) => item.userId === "staff-helper").pop();
+  assert.equal(participantPermission.changes.SendMessages, false);
+  assert.equal(participantPermission.changes.AttachFiles, false);
+
+  await updateTicketChannel(guild, record, "closed", db);
+  const requesterPermission = permissions.filter((item) => item.userId === requester.id).pop();
+  assert.equal(requesterPermission.changes.SendMessages, false);
 
   assert.deepEqual(getTicketCategories(db, guild.id).map((category) => category.id), ["support", "report", "other"]);
-  await setTicketStatus({
+  const closeResult = await setTicketStatus({
     guild,
     ticket: record,
     status: "resolved",
     db,
     actor: { id: requester.id, tag: requester.tag },
   });
-  const resolved = db.prepare("SELECT status, conversation_status, rating FROM tickets WHERE id = ?").get(ticket.id);
-  assert.deepEqual(resolved, { status: "closed", conversation_status: "resolved", rating: null });
-  assert.ok(createdChannel.sent.some((message) => message.components?.[0]?.components?.length === 5));
+  const resolved = db.prepare("SELECT status, conversation_status, rating, rating_deadline FROM tickets WHERE id = ?").get(ticket.id);
+  assert.equal(resolved.status, "open");
+  assert.equal(resolved.conversation_status, "resolved");
+  assert.equal(resolved.rating, null);
+  assert.ok(Math.abs(Date.parse(`${resolved.rating_deadline.replace(" ", "T")}Z`) - Date.now() - 30_000) < 2_000);
+  assert.equal(closeResult.ratingDmSent, true);
+  assert.ok(createdChannel.sent.some((message) => message.content.includes("Encerramento iniciado")));
+  assert.ok(!createdChannel.sent.some((message) => message.components?.[0]?.components?.length === 5));
+  assert.deepEqual(channelMessages.get(record.control_message_id).components[0].components[0].data.disabled, true);
+
+  db.prepare("UPDATE tickets SET rating_deadline = datetime('now', '-1 second') WHERE id = ?").run(ticket.id);
+  const finalized = await processPendingTicketClosures(guild, db);
+  assert.deepEqual(finalized, [ticket.id]);
+  assert.equal(db.prepare("SELECT status FROM tickets WHERE id = ?").get(ticket.id).status, "closed");
+  assert.equal(ratingMessage.edited.components[0].components[0].data.disabled, true);
 });
 
 test("expõe IDs das mensagens e arquivos para reconstruir o histórico do ticket", async () => {

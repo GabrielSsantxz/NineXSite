@@ -101,6 +101,7 @@ function bindTicketFilePicker(form, buttonId, inputId, listId, errorId) {
 
 function statusName(ticket) {
   if (ticket.status === "closed") return "Encerrado";
+  if (ticket.conversation_status === "resolved") return "Aguardando avaliação";
   return ticket.conversation_status === "waiting_member" ? "Aguardando você" : "Aguardando equipe";
 }
 
@@ -217,8 +218,9 @@ async function showThread(id, response = null) {
   const data = response || await request(`/api/my/tickets/${id}`);
   const { ticket, messages } = data;
   newestMessageStamp = messages.length ? String(messages[messages.length - 1].createdAt) : "";
-  lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}`;
+  lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}:${ticket.rating_deadline || ""}`;
   const closed = ticket.status === "closed";
+  const closing = !closed && ticket.conversation_status === "resolved";
   const main = document.querySelector("#ticket-main");
   if (!main) return;
   const transcriptNotice = data.transcriptExpired
@@ -227,24 +229,14 @@ async function showThread(id, response = null) {
   main.innerHTML = `<section class="card report-thread-card">
     <header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar staff">NX</span><div><span class="eyebrow">NINEX · EQUIPE DE SUPORTE</span><h2>Atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · Criado ${dateLabel(ticket.created_at)}</p></div></div><span class="badge ${closed ? "" : "green"}">${statusName(ticket)}</span></header>
     <div id="ticket-conversation" class="report-conversation">${messages.map(messageMarkup).join("") || `<p class="subtle-copy">${transcriptNotice || "A conversa ainda não possui mensagens."}</p>`}</div>
-    ${closed ? `<div class="report-closed-note">${ticket.rating ? `Obrigado por avaliar este atendimento: ${ticket.rating}/5.` : `<span>Como foi o atendimento?</span><div class="ticket-rating">${[1, 2, 3, 4, 5].map((rating) => `<button class="button small" data-rating="${rating}" type="button">${rating}</button>`).join("")}</div>`}<p>${escapeHtml(transcriptNotice || "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p></div>` : `<form id="ticket-reply-form" class="report-reply-form"><textarea class="textarea" name="message" maxlength="2000" aria-label="Mensagem para a equipe" placeholder="Escreva sua mensagem..."></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="ticket-reply-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-reply-files" type="file" accept="${TICKET_UPLOAD_ACCEPT}" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="ticket-reply-file-list" class="report-file-list"></div><p id="ticket-reply-error" class="appeal-error" hidden></p></form>`}
+    ${closed
+      ? `<div class="report-closed-note">${ticket.rating ? `Obrigado por avaliar este atendimento: ${ticket.rating}/5.` : "O prazo de avaliação foi encerrado."}<p>${escapeHtml(transcriptNotice || "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p></div>`
+      : closing
+        ? `<div class="report-closed-note"><span>Atendimento encerrando</span><p>${ticket.rating_dm_sent ? "A avaliação foi enviada por DM pelo bot." : "Não foi possível enviar a avaliação por DM."} O atendimento será fechado em ${dateLabel(ticket.rating_deadline)}. As respostas estão desativadas durante esse período.</p></div>`
+        : `<form id="ticket-reply-form" class="report-reply-form"><textarea class="textarea" name="message" maxlength="2000" aria-label="Mensagem para a equipe" placeholder="Escreva sua mensagem..."></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="ticket-reply-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-reply-files" type="file" accept="${TICKET_UPLOAD_ACCEPT}" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="ticket-reply-file-list" class="report-file-list"></div><p id="ticket-reply-error" class="appeal-error" hidden></p></form>`}
   </section>`;
   const conversation = document.querySelector("#ticket-conversation");
   conversation.scrollTop = conversation.scrollHeight;
-  document.querySelectorAll("[data-rating]").forEach((button) => button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      await request(`/api/my/tickets/${ticket.id}/rating`, {
-        method: "POST",
-        headers: { "x-csrf-token": session.csrf },
-        body: JSON.stringify({ rating: Number(button.dataset.rating) }),
-      });
-      await loadTickets(ticket.id);
-    } catch (error) {
-      button.disabled = false;
-      showError(error.message);
-    }
-  }));
   const form = document.querySelector("#ticket-reply-form");
   if (!form) return;
   const getFiles = bindTicketFilePicker(form, "ticket-reply-files-trigger", "ticket-reply-files",
@@ -307,7 +299,8 @@ async function load() {
     try {
       const data = await request(`/api/my/tickets/${selectedTicketId}`);
       const stamp = data.messages.length ? String(data.messages[data.messages.length - 1].createdAt) : "";
-      if (stamp !== newestMessageStamp || `${data.ticket.status}:${data.ticket.conversation_status}` !== lastRenderedStatus) {
+      if (stamp !== newestMessageStamp
+        || `${data.ticket.status}:${data.ticket.conversation_status}:${data.ticket.rating_deadline || ""}` !== lastRenderedStatus) {
         const selected = selectedTicketId;
         await loadTickets(selected);
       }

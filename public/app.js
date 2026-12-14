@@ -825,6 +825,7 @@ function openRoleModal(role) {
 
 function ticketStatusLabel(ticket) {
   if (ticket.status === "closed") return "Encerrado";
+  if (ticket.conversation_status === "resolved") return "Aguardando avaliação";
   return ({
     waiting_staff: "Aguardando equipe",
     waiting_member: "Aguardando membro",
@@ -848,6 +849,7 @@ function ticketChatMarkup(detail, settings, loadError = "") {
 
   const { ticket, messages, notes, channelAvailable, transcriptExpired } = detail;
   const closed = ticket.status === "closed";
+  const closing = !closed && ticket.conversation_status === "resolved";
   const history = messages.length
     ? messages.map((message) => `<div class="report-chat-row ${message.authorId === state.user.id ? "own" : ""}">
       <span class="report-chat-avatar ${message.authorId === state.user.id ? "staff" : "reporter"}">${escapeHtml(String(message.author || "?").slice(0, 2).toUpperCase())}</span>
@@ -860,13 +862,13 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   const macros = (settings?.macros || []).map((macro) => `<button class="button small" type="button" data-ticket-macro="${macro.id}">${escapeHtml(macro.name)}</button>`).join("");
   const category = settings?.categories?.find((item) => item.id === ticket.category)?.name || ticket.category;
   const discordUrl = ticket.channel_id ? `https://discord.com/channels/${state.guild.id}/${ticket.channel_id}` : "";
-  const statusClass = closed ? "" : ticket.conversation_status === "waiting_staff" ? "amber" : "green";
+  const statusClass = closed ? "" : closing || ticket.conversation_status === "waiting_staff" ? "amber" : "green";
   const internalNotes = notes.length
     ? `<details class="ticket-chat-notes"><summary>Notas internas <span>${notes.length}</span></summary>${notes.map((item) => `<p><span>${escapeHtml(item.actor_tag)} · ${formatDate(item.created_at)}</span>${escapeHtml(item.note)}</p>`).join("")}</details>`
     : "";
   const openActions = closed
     ? `<button class="button small" data-ticket-op="reopen" data-id="${ticket.id}">Reabrir</button>`
-    : `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>`;
+    : closing ? "" : `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>`;
 
   return `<header class="ticket-chat-header">
     <div class="ticket-chat-title"><span class="eyebrow">ATENDIMENTO #${ticket.id}</span><h2>${escapeHtml(ticket.subject)}</h2><p>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</p></div>
@@ -874,12 +876,16 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   </header>
   <div class="ticket-chat-controls">
     <span class="badge">${escapeHtml(category)}</span><span class="badge ${ticket.priority === "urgent" ? "red" : ticket.priority === "high" ? "amber" : ""}">${ticket.priority === "urgent" ? "Urgente" : ticket.priority === "high" ? "Alta" : "Normal"}</span>
-    ${!closed ? `<label>Prioridade<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Estado<select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Categoria<select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${(settings?.categories || []).map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>` : `<span class="subtle-copy">${ticket.rating ? `Avaliação do membro: ${ticket.rating}/5` : "Atendimento encerrado"}</span>`}
+    ${!closed && !closing ? `<label>Prioridade<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Estado<select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Categoria<select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${(settings?.categories || []).map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>` : `<span class="subtle-copy">${closing ? `${ticket.rating_message_id ? "Avaliação enviada por DM" : "DM de avaliação indisponível"} · fechamento em ${formatDate(ticket.rating_deadline)}` : ticket.rating ? `Avaliação do membro: ${ticket.rating}/5` : "Atendimento encerrado"}</span>`}
     ${ticket.assignee_tag ? `<span class="subtle-copy ticket-chat-assignee">Responsável: ${escapeHtml(ticket.assignee_tag)}</span>` : ""}
   </div>
   <div class="ticket-chat-messages" id="ticket-chat-messages">${history}</div>
   ${internalNotes}
-  ${closed ? `<div class="report-closed-note">${transcriptExpired ? "A transcrição expirou conforme a retenção configurada." : "Atendimento encerrado. Reabra para continuar respondendo."}</div>` : `<form id="ticket-staff-reply" class="ticket-staff-reply">
+  ${closed
+    ? `<div class="report-closed-note">${transcriptExpired ? "A transcrição expirou conforme a retenção configurada." : "Atendimento encerrado. Reabra para continuar respondendo."}</div>`
+    : closing
+      ? `<div class="report-closed-note">${ticket.rating_message_id ? "A avaliação foi enviada ao membro por DM." : "Não foi possível enviar a avaliação por DM."} O ticket será fechado ao fim da janela de 30 segundos.</div>`
+      : `<form id="ticket-staff-reply" class="ticket-staff-reply">
     ${macros ? `<div class="toolbar ticket-macro-buttons">${macros}</div>` : ""}
     <textarea class="textarea" name="message" maxlength="2000" placeholder="Escreva uma resposta..."></textarea>
     <div class="ticket-staff-attachment-field"><button type="button" class="report-attach-button" id="ticket-staff-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-staff-files" type="file" accept="${[...TICKET_UPLOAD_TYPES].join(",")}" multiple hidden><span class="subtle-copy">Enter envia · Shift+Enter quebra linha · até 5 arquivos</span></div>
@@ -1720,8 +1726,10 @@ async function ticketOperation(id, operation) {
   if (operation === "note" && !note) return;
   if (["close", "reopen"].includes(operation) && !window.confirm(operation === "close" ? "Encerrar este atendimento?" : "Reabrir este atendimento?")) return;
   try {
-    await api(`/api/tickets/${id}`, { method: "PATCH", body: JSON.stringify({ operation, ...(operation === "note" ? { note } : {}) }) });
-    toast(operation === "note" ? "Nota interna registrada." : `Atendimento ${operation === "close" ? "encerrado" : operation === "reopen" ? "reaberto" : "assumido"}.`);
+    const result = await api(`/api/tickets/${id}`, { method: "PATCH", body: JSON.stringify({ operation, ...(operation === "note" ? { note } : {}) }) });
+    if (result.warning) toast(result.warning, "error");
+    else if (operation === "close") toast("Avaliação enviada por DM. O ticket será fechado em 30 segundos.");
+    else toast(operation === "note" ? "Nota interna registrada." : `Atendimento ${operation === "reopen" ? "reaberto" : "assumido"}.`);
     renderTickets();
   } catch (error) { toast(error.message, "error"); }
 }

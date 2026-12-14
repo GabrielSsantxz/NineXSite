@@ -22,7 +22,9 @@ const {
   fetchTicketMessages,
   getTicketCategories,
   openTicket,
+  postTicketChannelEvent,
   routeTicketChannel,
+  sendTicketMessage,
   setTicketStatus,
   updateTicketChannel,
 } = require("./tickets");
@@ -2233,7 +2235,7 @@ app.post("/api/tickets", mutating, ticketLimiter, authenticateGuildMember(), rec
 app.get("/api/my/tickets", authenticateGuildMember(), (req, res) => {
   const tickets = db.prepare(`
     SELECT id, subject, category, priority, status, conversation_status, created_at, updated_at,
-      closed_at, rating, archived_at
+      closed_at, rating, rating_deadline, archived_at
     FROM tickets WHERE guild_id = ? AND requester_id = ?
     ORDER BY updated_at DESC LIMIT 50
   `).all(req.streamUser.guild.id, req.streamUser.user.id);
@@ -2243,14 +2245,15 @@ app.get("/api/my/tickets", authenticateGuildMember(), (req, res) => {
 app.get("/api/my/tickets/:id", authenticateGuildMember(), asyncRoute(async (req, res) => {
   const ticket = db.prepare(`
     SELECT id, channel_id, subject, category, priority, status, conversation_status, created_at,
-      updated_at, closed_at, rating, resolution_reason, archived_at
+      updated_at, closed_at, rating, rating_deadline, (rating_message_id IS NOT NULL) AS rating_dm_sent,
+      resolution_reason, archived_at
     FROM tickets WHERE id = ? AND guild_id = ? AND requester_id = ?
   `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
   if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
-  const transcript = db.prepare(`
+  const transcript = ticket.status === "closed" ? db.prepare(`
     SELECT content FROM ticket_transcripts
     WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')
-  `).get(ticket.id, req.streamUser.guild.id);
+  `).get(ticket.id, req.streamUser.guild.id) : null;
   let messages = transcript ? JSON.parse(transcript.content) : [];
   const transcriptExpired = ticket.status === "closed" && Boolean(ticket.archived_at) && !transcript;
   if (!transcript && !transcriptExpired && ticket.channel_id) {
@@ -2258,7 +2261,9 @@ app.get("/api/my/tickets/:id", authenticateGuildMember(), asyncRoute(async (req,
       if (error.code === 10003) return null;
       throw error;
     });
-    if (channel?.isTextBased() && channel.messages) messages = (await fetchTicketMessages(channel, 100)).slice(-100);
+    if (channel?.isTextBased() && channel.messages) {
+      messages = (await fetchTicketMessages(channel, 100, db, ticket.id)).slice(-100);
+    }
   }
   res.json({
     ticket,
@@ -2286,7 +2291,9 @@ app.post("/api/my/tickets/:id/messages", mutating, ticketLimiter, authenticateGu
     `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
     const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
     if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
-    if (ticket.status !== "open") return res.status(409).json({ error: "Este atendimento foi encerrado pela equipe." });
+    if (ticket.status !== "open" || ticket.conversation_status === "resolved") {
+      return res.status(409).json({ error: "Este atendimento está encerrando ou já foi fechado. A avaliação fica disponível por DM durante 30 segundos." });
+    }
     if ((!message && !files.length) || message.length > 2000) {
       return res.status(400).json({ error: "Escreva uma mensagem de até 2.000 caracteres ou adicione um anexo." });
     }
@@ -2297,16 +2304,14 @@ app.post("/api/my/tickets/:id/messages", mutating, ticketLimiter, authenticateGu
       })
       : null;
     if (!channel?.isTextBased()) return res.status(410).json({ error: "O canal de atendimento não está mais disponível." });
-    const sent = await channel.send({
-      embeds: [new EmbedBuilder().setColor(0x8b5cf6)
-        .setAuthor({
-          name: `Membro · ${req.streamUser.user.tag} (portal)`,
-          iconURL: req.streamUser.user.displayAvatarURL({ size: 64, extension: "png" }),
-        })
-        .setFooter({ text: `member:${req.streamUser.user.id}` })
-        .setDescription(message || "Arquivos enviados pelo portal de suporte.")],
-      files: files.map((file) => ({ attachment: file.path, name: cleanAttachmentName(file.originalname) })),
-      allowedMentions: { parse: [] },
+    const sent = await sendTicketMessage({
+      channel,
+      ticketId: ticket.id,
+      db,
+      actor: req.streamUser.user,
+      actorType: "member",
+      content: message,
+      attachments: files.map((file) => ({ ...file, discordName: cleanAttachmentName(file.originalname) })),
     });
     if (files.length && !saveSentTicketAttachments(ticket.id, sent.id, req.streamUser.user.id, files, res)) return;
     attachmentsSaved = true;
@@ -2325,17 +2330,7 @@ app.post("/api/my/tickets/:id/messages", mutating, ticketLimiter, authenticateGu
 }));
 
 app.post("/api/my/tickets/:id/rating", mutating, ticketLimiter, authenticateGuildMember(), (req, res) => {
-  const rating = Number(req.body.rating);
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-    return res.status(400).json({ error: "A avaliação deve estar entre 1 e 5." });
-  }
-  const result = db.prepare(`
-    UPDATE tickets SET rating = ?, updated_at = datetime('now')
-    WHERE id = ? AND guild_id = ? AND requester_id = ? AND status = 'closed' AND rating IS NULL
-  `).run(rating, req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
-  if (!result.changes) return res.status(409).json({ error: "Atendimento não encontrado, ainda aberto ou já avaliado." });
-  events.emit("update", { type: "ticket", id: req.params.id, operation: "rating" });
-  res.json({ ok: true });
+  res.status(410).json({ error: "A avaliação é feita pelos botões enviados pelo bot na sua DM e fica disponível por 30 segundos." });
 });
 
 app.get("/api/tickets/settings", authenticateStaff("tickets.manage"), (req, res) => {
@@ -2468,7 +2463,7 @@ app.get("/api/tickets", authenticateStaff("tickets.manage"), (req, res) => {
     SELECT id, channel_id, subject, requester_id, requester_tag, assignee_id, assignee_tag,
       status, category, priority, conversation_status, internal_note, resolution_reason, rating,
       first_response_at, last_member_message_at, last_staff_message_at, archived_at,
-      created_at, updated_at, closed_at
+      created_at, updated_at, closed_at, rating_deadline
     FROM tickets WHERE guild_id = ? AND status = ?
       AND (? = '' OR category = ?) AND (? = '' OR priority = ?)
       AND (? = '' OR conversation_status = ?)
@@ -2555,7 +2550,7 @@ app.get("/api/tickets/:id", authenticateStaff("tickets.manage"), asyncRoute(asyn
     });
     if (channel?.isTextBased() && channel.messages) {
       channelAvailable = true;
-      messages = await fetchTicketMessages(channel, 100);
+      messages = await fetchTicketMessages(channel, 100, db, ticket.id);
     }
   }
   if (!messages.length && transcript) messages = JSON.parse(transcript.content);
@@ -2585,7 +2580,9 @@ app.post("/api/tickets/:id/reply", mutating, ticketLimiter, authenticateStaff("t
     const ticket = db.prepare("SELECT * FROM tickets WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
     const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
     if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
-    if (ticket.status !== "open") return res.status(409).json({ error: "Reabra o atendimento antes de responder." });
+    if (ticket.status !== "open" || ticket.conversation_status === "resolved") {
+      return res.status(409).json({ error: "Reabra o atendimento antes de responder; o prazo de avaliação está em andamento." });
+    }
     if ((!message && !files.length) || message.length > 2000) {
       return res.status(400).json({ error: "Escreva uma mensagem de até 2.000 caracteres ou adicione um anexo." });
     }
@@ -2596,16 +2593,14 @@ app.post("/api/tickets/:id/reply", mutating, ticketLimiter, authenticateStaff("t
       })
       : null;
     if (!channel?.isTextBased()) return res.status(410).json({ error: "O canal do atendimento não está mais disponível." });
-    const sent = await channel.send({
-      embeds: [new EmbedBuilder().setColor(0x8b5cf6)
-        .setAuthor({
-          name: `Staff · ${req.staff.user.tag} (painel)`,
-          iconURL: req.staff.user.displayAvatarURL({ size: 64, extension: "png" }),
-        })
-        .setFooter({ text: `staff:${req.staff.user.id}` })
-        .setDescription(message || "Arquivos enviados pelo painel de suporte.")],
-      files: files.map((file) => ({ attachment: file.path, name: cleanAttachmentName(file.originalname) })),
-      allowedMentions: { parse: [] },
+    const sent = await sendTicketMessage({
+      channel,
+      ticketId: ticket.id,
+      db,
+      actor: req.staff.user,
+      actorType: "staff",
+      content: message,
+      attachments: files.map((file) => ({ ...file, discordName: cleanAttachmentName(file.originalname) })),
     });
     if (files.length && !saveSentTicketAttachments(ticket.id, sent.id, req.staff.user.id, files, res)) return;
     attachmentsSaved = true;
@@ -2645,14 +2640,18 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
   if (operation === "route" && ticket.status !== "open") {
     return res.status(409).json({ error: "Somente atendimentos abertos podem ser encaminhados." });
   }
+  if (ticket.conversation_status === "resolved" && operation !== "reopen" && operation !== "archive") {
+    return res.status(409).json({ error: "O atendimento está aguardando avaliação e será fechado em 30 segundos." });
+  }
   if (operation === "route" && typeof category !== "string") {
     return res.status(400).json({ error: "Selecione uma categoria para encaminhar o atendimento." });
   }
   if (operation === "status" && !["waiting_staff", "waiting_member", "resolved"].includes(status)) {
     return res.status(400).json({ error: "Estado de conversa inválido." });
   }
+  let statusResult = null;
   if (operation === "close" || operation === "reopen" || operation === "status") {
-    await setTicketStatus({
+    statusResult = await setTicketStatus({
       guild: req.staff.guild,
       ticket,
       status: operation === "close" ? "resolved" : operation === "reopen" ? "waiting_staff" : status,
@@ -2663,7 +2662,7 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
   if (operation === "archive") {
     if (ticket.status !== "closed") return res.status(409).json({ error: "Encerre o atendimento antes de arquivá-lo." });
     await archiveTicketTranscript(req.staff.guild, ticket, db);
-    if (ticket.channel_id) await updateTicketChannel(req.staff.guild, ticket, "closed");
+    if (ticket.channel_id) await updateTicketChannel(req.staff.guild, ticket, "closed", db);
   }
   const routedCategory = operation === "route"
     ? await routeTicketChannel(req.staff.guild, ticket, category, db)
@@ -2701,8 +2700,24 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
     });
   });
   updateTicket();
+  if (["claim", "note", "priority", "route", "archive"].includes(operation)) {
+    const labels = {
+      claim: ["Atendimento assumido", `Responsável: ${req.staff.user.tag}.`],
+      note: ["Nota interna adicionada", "O conteúdo permanece visível somente à equipe no painel."],
+      priority: ["Prioridade atualizada", `Nova prioridade: ${priority}.`],
+      route: ["Atendimento encaminhado", `Categoria: ${routedCategory.name}.`],
+      archive: ["Transcrição arquivada", "A cópia do histórico foi atualizada."],
+    };
+    const [title, detail] = labels[operation];
+    await postTicketChannelEvent(req.staff.guild, ticket, req.staff.user, title, detail);
+  }
   events.emit("update", { type: "ticket", id: ticket.id, operation });
-  res.json({ ok: true });
+  res.json({
+    ok: true,
+    ...(statusResult?.closing && !statusResult.ratingDmSent
+      ? { warning: "A avaliação não pôde ser enviada por DM. Verifique as configurações de mensagens diretas do membro." }
+      : {}),
+  });
 }));
 
 app.get("/api/settings", authenticateStaff("settings.manage"), (req, res) => {
@@ -3478,6 +3493,7 @@ async function purgeExpiredTicketData() {
   db.transaction(() => {
     for (const { ticket_id: ticketId } of expired) {
       db.prepare("DELETE FROM ticket_attachments WHERE ticket_id = ?").run(ticketId);
+      db.prepare("DELETE FROM ticket_message_actors WHERE ticket_id = ?").run(ticketId);
       db.prepare("DELETE FROM ticket_transcripts WHERE ticket_id = ?").run(ticketId);
     }
   })();

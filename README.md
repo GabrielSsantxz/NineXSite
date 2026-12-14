@@ -7,16 +7,16 @@ O arquivo de marca exibido no login e no painel é `public/ninex-logo.png`.
 ## Requisitos
 
 - Node.js 20 ou superior.
-- Uma aplicação e um bot no [Discord Developer Portal](https://discord.com/developers/applications).
+- Uma aplicação e um bot no [Discord Developer Portal](https://discord.com/developers/applications). Conceda também **Gerenciar Webhooks** ao bot: o portal usa um webhook privado por canal para que respostas sejam exibidas com nome e avatar do autor autenticado. O token do webhook é armazenado criptografado com `SESSION_SECRET`.
 - O bot convidado ao servidor com os escopos `bot` e `applications.commands`, intents privilegiados **Server Members Intent**, **Presence Intent** e **Message Content Intent** ativos e permissões de visualizar membros, gerenciar canais, consultar o registro de auditoria, banir, expulsar, moderar timeout e enviar mensagens nos canais de logs/boas-vindas. **Gerenciar Servidor** é necessário somente para a contenção anti-raid opcional.
 
 ## Configuração
 
 1. No PowerShell do Windows, execute `npm.cmd install` (em outros terminais, `npm install`).
-2. No PowerShell, copie `.env.example` para `.env` com `Copy-Item .env.example .env` e preencha as credenciais da aplicação Discord, o token do bot e o ID do servidor.
+2. No PowerShell, copie `.env.example` para `.env` com `Copy-Item .env.example .env` e preencha as credenciais da aplicação Discord, o token do bot e o ID do servidor. Ao atualizar uma instalação existente, reinvite/atualize as permissões do bot incluindo **Gerenciar Webhooks**.
 3. Configure `DISCORD_REDIRECT_URI` como URL de redirecionamento OAuth2 no Developer Portal. O escopo `identify` é suficiente: o painel verifica o vínculo e os cargos consultando o servidor com o bot.
 4. Configure `SITE_OWNER_ROLE_ID` com o ID do cargo que será proprietário da NineX. Esse cargo recebe acesso total e o maior nível hierárquico no backend. Os cargos staff podem ser configurados por `STAFF_ROLE_PERMISSIONS` ou pela página **Equipe → Cargos e permissões**.
-5. Gere valores aleatórios e independentes de pelo menos 32 caracteres para `SESSION_SECRET` e `BOT_API_KEY`; nunca publique `.env`.
+5. Gere valores aleatórios e independentes de pelo menos 32 caracteres para `SESSION_SECRET` e `BOT_API_KEY`; nunca publique `.env`. Mantenha `SESSION_SECRET` estável: trocar o valor invalida sessões e tokens de webhook já armazenados.
 6. Inicie com `npm.cmd start` e abra `PUBLIC_URL`.
 
 Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL` e `DISCORD_REDIRECT_URI` com a mesma origem HTTPS e mantenha `.env` fora do controle de versão. SQLite guarda sessões, punições, notas internas, tickets e auditoria em `DATABASE_PATH`; anexos privados de denúncias, apelações e tickets ficam nas pastas `report-attachments`, `appeal-attachments` e `ticket-attachments` ao lado do banco, portanto todas precisam estar no Volume persistente.

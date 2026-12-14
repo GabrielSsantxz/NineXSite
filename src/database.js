@@ -71,6 +71,10 @@ db.exec(`
     resolution_reason TEXT,
     rating INTEGER,
     rating_comment TEXT,
+    rating_deadline TEXT,
+    rating_message_id TEXT,
+    rating_dm_channel_id TEXT,
+    control_message_id TEXT,
     first_response_at TEXT,
     last_member_message_at TEXT,
     last_staff_message_at TEXT,
@@ -121,6 +125,23 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS ticket_attachments_thread
     ON ticket_attachments(ticket_id, discord_message_id, id);
+  CREATE TABLE IF NOT EXISTS ticket_webhooks (
+    ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+    webhook_id TEXT NOT NULL,
+    webhook_token TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS ticket_message_actors (
+    discord_message_id TEXT PRIMARY KEY,
+    ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    actor_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    actor_type TEXT NOT NULL CHECK(actor_type IN ('member', 'staff')),
+    avatar_url TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS ticket_message_actors_thread
+    ON ticket_message_actors(ticket_id, discord_message_id);
   CREATE TABLE IF NOT EXISTS moderation_appeals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id TEXT NOT NULL,
@@ -393,6 +414,16 @@ if (!db.pragma("table_info(stream_messages)").some((column) => column.name === "
 
 if (!db.pragma("table_info(role_permissions)").some((column) => column.name === "site_access")) {
   db.exec("ALTER TABLE role_permissions ADD COLUMN site_access INTEGER NOT NULL DEFAULT 1");
+}
+
+const ticketColumns = new Set(db.pragma("table_info(tickets)").map((column) => column.name));
+for (const [column, definition] of [
+  ["rating_deadline", "TEXT"],
+  ["rating_message_id", "TEXT"],
+  ["rating_dm_channel_id", "TEXT"],
+  ["control_message_id", "TEXT"],
+]) {
+  if (!ticketColumns.has(column)) db.exec(`ALTER TABLE tickets ADD COLUMN ${column} ${definition}`);
 }
 
 module.exports = db;
