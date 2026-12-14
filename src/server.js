@@ -18,6 +18,7 @@ const { recordActivity } = require("./audit");
 const { notifyStaff } = require("./notifications");
 const { updateTicketChannel } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
+const { AppealFilterError, listAppeals, parseAppealFilters } = require("./appeals");
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
 const {
@@ -1029,10 +1030,11 @@ app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(),
   if (existing) return res.status(409).json({ error: "Esta punição já possui uma apelação registrada." });
   const createAppeal = db.transaction(() => {
     const result = db.prepare(`
-      INSERT INTO moderation_appeals (guild_id, action_id, member_id, member_tag, statement)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO moderation_appeals
+        (guild_id, action_id, member_id, member_tag, member_avatar, statement)
+      VALUES (?, ?, ?, ?, ?, ?)
     `).run(req.appealUser.guildId, actionId, req.appealUser.user.id,
-        req.appealUser.user.tag, statement);
+        req.appealUser.user.tag, req.session.discordAvatar || null, statement);
     recordActivity({
       guildId: req.appealUser.guildId,
       actorId: req.appealUser.user.id,
@@ -1053,16 +1055,26 @@ app.post("/api/appeal/cases", mutating, appealLimiter, authenticateAppealUser(),
 });
 
 app.get("/api/appeals", authenticateStaff("appeals.manage"), (req, res) => {
-  const status = ["pending", "accepted", "rejected"].includes(req.query.status)
-    ? req.query.status : "pending";
-  const appeals = db.prepare(`
-    SELECT p.*, a.action, a.reason AS case_reason, a.duration_ms, a.evidence_url
-    FROM moderation_appeals p
-    JOIN moderation_actions a ON a.id = p.action_id AND a.guild_id = p.guild_id
-    WHERE p.guild_id = ? AND p.status = ?
-    ORDER BY p.created_at DESC LIMIT 100
-  `).all(req.staff.guild.id, status);
-  res.json({ appeals });
+  let filters;
+  try {
+    filters = parseAppealFilters(req.query);
+  } catch (error) {
+    if (error instanceof AppealFilterError) return res.status(error.status).json({ error: error.message });
+    throw error;
+  }
+  const result = listAppeals(db, req.staff.guild.id, filters);
+  res.json({
+    ...result,
+    appeals: result.appeals.map((appeal) => {
+      const cachedUser = client.users.cache.get(appeal.member_id);
+      return {
+        ...appeal,
+        member_avatar: appeal.member_avatar
+          || cachedUser?.displayAvatarURL({ size: 96, extension: "png" })
+          || defaultDiscordAvatarUrl(appeal.member_id),
+      };
+    }),
+  });
 });
 
 app.patch("/api/appeals/:id", mutating, authenticateStaff("appeals.manage"), asyncRoute(async (req, res) => {
@@ -1144,6 +1156,9 @@ app.get("/api/events", authenticateStaff(), (req, res) => {
 
 app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
   const guildId = req.staff.guild.id;
+  const canManageTickets = req.staff.access.can("tickets.manage");
+  const canReviewAppeals = req.staff.access.can("appeals.manage");
+  const canReviewReports = req.staff.access.can("reports.manage");
   const count = (action) => db.prepare(
     "SELECT COUNT(*) AS count FROM moderation_actions WHERE guild_id = ? AND action = ?",
   ).get(guildId, action).count;
@@ -1172,9 +1187,35 @@ app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
       AND created_at >= datetime('now', '-6 days')
     GROUP BY date(created_at) ORDER BY date(created_at)
   `).all(guildId);
-  const openTickets = db.prepare(
+  const openTickets = canManageTickets ? db.prepare(
     "SELECT COUNT(*) AS count FROM tickets WHERE guild_id = ? AND status = 'open'",
-  ).get(guildId).count;
+  ).get(guildId).count : null;
+  const pendingAppeals = canReviewAppeals ? db.prepare(
+    "SELECT COUNT(*) AS count FROM moderation_appeals WHERE guild_id = ? AND status = 'pending'",
+  ).get(guildId).count : null;
+  const overdueAppeals = canReviewAppeals ? db.prepare(`
+    SELECT COUNT(*) AS count FROM moderation_appeals
+    WHERE guild_id = ? AND status = 'pending' AND created_at <= datetime('now', '-30 minutes')
+  `).get(guildId).count : null;
+  const pendingReports = canReviewReports ? db.prepare(`
+    SELECT COUNT(*) AS count FROM member_reports
+    WHERE guild_id = ? AND conversation_status != 'closed'
+  `).get(guildId).count : null;
+  const awaitingStaffReports = canReviewReports ? db.prepare(`
+    SELECT COUNT(*) AS count FROM member_reports
+    WHERE guild_id = ? AND conversation_status = 'waiting_staff'
+  `).get(guildId).count : null;
+  const overdueStaffReports = canReviewReports ? db.prepare(`
+    SELECT COUNT(*) AS count FROM member_reports
+    WHERE guild_id = ? AND conversation_status = 'waiting_staff'
+      AND updated_at <= datetime('now', '-30 minutes')
+  `).get(guildId).count : null;
+  const visibleRecent = recent.filter((item) => {
+    if (item.action.startsWith("appeal_")) return canReviewAppeals;
+    if (item.action.startsWith("report_")) return canReviewReports;
+    if (item.action.startsWith("ticket_")) return canManageTickets;
+    return true;
+  });
   const online = req.staff.guild.members.cache.filter((member) => member.presence?.status && member.presence.status !== "offline").size;
   res.json({
     members: req.staff.guild.memberCount,
@@ -1190,19 +1231,18 @@ app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
     `).get(guildId).count,
     timeouts: count("timeout"),
     openTickets,
-    pendingAppeals: db.prepare(
-      "SELECT COUNT(*) AS count FROM moderation_appeals WHERE guild_id = ? AND status = 'pending'",
-    ).get(guildId).count,
-    pendingReports: db.prepare(
-      "SELECT COUNT(*) AS count FROM member_reports WHERE guild_id = ? AND status = 'pending'",
-    ).get(guildId).count,
-    averageFirstResponseMinutes: db.prepare(`
+    pendingAppeals,
+    overdueAppeals,
+    pendingReports,
+    awaitingStaffReports,
+    overdueStaffReports,
+    averageFirstResponseMinutes: canManageTickets ? db.prepare(`
       SELECT ROUND(AVG((julianday(first_response_at) - julianday(created_at)) * 1440), 1) AS average
       FROM tickets WHERE guild_id = ? AND first_response_at IS NOT NULL
         AND created_at >= datetime('now', '-30 days')
-    `).get(guildId).average,
+    `).get(guildId).average : null,
     botConnected: client.isReady(),
-    recent,
+    recent: visibleRecent,
     daily,
     growth,
   });

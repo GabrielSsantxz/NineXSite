@@ -88,6 +88,7 @@ db.exec(`
     action_id INTEGER NOT NULL REFERENCES moderation_actions(id),
     member_id TEXT NOT NULL,
     member_tag TEXT NOT NULL,
+    member_avatar TEXT,
     statement TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK(status IN ('pending', 'accepted', 'rejected')),
@@ -254,6 +255,7 @@ db.exec(`
 
 for (const [table, column, definition] of [
   ["moderation_actions", "evidence_url", "TEXT"],
+  ["moderation_appeals", "member_avatar", "TEXT"],
   ["tickets", "first_response_at", "TEXT"],
   ["tickets", "last_member_message_at", "TEXT"],
   ["tickets", "last_staff_message_at", "TEXT"],

@@ -119,6 +119,14 @@ const state = {
   selectedProfile: null,
   selectedRole: null,
   ticketStatus: "open",
+  appealStatus: "pending",
+  appealSearch: "",
+  appealAction: "",
+  appealFrom: "",
+  appealTo: "",
+  appealOffset: 0,
+  appealRequestId: 0,
+  appealSearchTimer: null,
   reportAttachments: [],
   reportDraft: "",
   reportDraftId: null,
@@ -402,16 +410,40 @@ function renderDashboard() {
       ["Advertências", stats.warnings, "alert", "Advertências registradas"],
     ];
     const actions = (stats.recent || []).map((item) => activityRow(item)).join("");
+    const reviewQueue = [];
+    if (hasPermission("appeals.manage")) {
+      reviewQueue.push({
+        label: "Apelações pendentes",
+        count: stats.pendingAppeals,
+        overdue: stats.overdueAppeals,
+        page: "appeals",
+      });
+    }
+    if (hasPermission("reports.manage")) {
+      reviewQueue.push({
+        label: "Denúncias aguardando equipe",
+        count: stats.awaitingStaffReports,
+        overdue: stats.overdueStaffReports,
+        page: "reports",
+      });
+    }
+    const reviewQueueSection = reviewQueue.length ? `<section class="card review-queue">
+      <header class="card-heading"><div><h2>Fila que precisa de atenção</h2><p>Itens aguardando a equipe; sinalizamos os que estão parados há mais de 30 minutos.</p></div></header>
+      <div class="review-queue-list">${reviewQueue.map((item) => `<article class="review-queue-item"><div><strong>${escapeHtml(item.label)}</strong><span>${formatNumber(item.count)} ${item.count === 1 ? "item" : "itens"} aguardando</span></div><div class="review-queue-actions">${item.overdue ? `<span class="review-queue-overdue">${formatNumber(item.overdue)} há +30 min</span>` : '<span class="review-queue-clear">Em dia</span>'}<button class="button small" data-go="${item.page}">Abrir fila ${icon("arrow")}</button></div></article>`).join("")}</div>
+    </section>` : "";
+    const miniCards = [
+      `<article class="card mini-card"><div><span>Timeouts aplicados</span><strong>${formatNumber(stats.timeouts)}</strong></div><span class="mini-symbol">${icon("clock")}</span></article>`,
+      hasPermission("tickets.manage") ? `<article class="card mini-card"><div><span>Atendimentos abertos</span><strong>${formatNumber(stats.openTickets)}</strong></div><span class="mini-symbol">${icon("ticket")}</span></article>` : "",
+      hasPermission("appeals.manage") ? `<article class="card mini-card"><div><span>Apelações pendentes</span><strong>${formatNumber(stats.pendingAppeals)}</strong></div><span class="mini-symbol">${icon("alert")}</span></article>` : "",
+      hasPermission("reports.manage") ? `<article class="card mini-card"><div><span>Denúncias em atendimento</span><strong>${formatNumber(stats.pendingReports)}</strong></div><span class="mini-symbol">${icon("file")}</span></article>` : "",
+      `<article class="card mini-card"><div><span>Membros online</span><strong>${stats.onlineAvailable ? formatNumber(stats.online) : "—"}</strong></div><span class="mini-symbol">${icon("usersRound")}</span></article>`,
+    ].filter(Boolean).join("");
     const section = `${statsFreshness()}<div class="stats-grid">${cards.map(([label, number, symbol, hint]) => `<article class="card stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon(symbol)}</span></div><strong class="stat-value">${formatNumber(number)}</strong><div class="stat-foot">${hint}</div></article>`).join("")}</div>
       <div class="overview-grid"><article class="card chart-card"><div class="card-heading"><div><h2>Atividade de moderação</h2><p>Ações registradas nos últimos 7 dias</p></div><span class="chart-key">Ações</span></div>
       <div class="chart-wrap">${renderChart(stats.daily)}</div></article>
       <article class="card activity-card"><div class="card-heading"><div><h2>Atividade recente</h2><p>Últimos registros da equipe</p></div><button class="button small" data-go="logs">Ver tudo ${icon("arrow")}</button></div>
       <div class="activity-list">${actions || emptyState("Tudo tranquilo", "As próximas ações da equipe aparecerão aqui.", "history")}</div></article></div>
-      <div class="bottom-grid"><article class="card mini-card"><div><span>Timeouts aplicados</span><strong>${formatNumber(stats.timeouts)}</strong></div><span class="mini-symbol">${icon("clock")}</span></article>
-        <article class="card mini-card"><div><span>Atendimentos abertos</span><strong>${formatNumber(stats.openTickets)}</strong></div><span class="mini-symbol">${icon("ticket")}</span></article>
-        <article class="card mini-card"><div><span>Apelações pendentes</span><strong>${formatNumber(stats.pendingAppeals)}</strong></div><span class="mini-symbol">${icon("alert")}</span></article>
-        <article class="card mini-card"><div><span>Denúncias pendentes</span><strong>${formatNumber(stats.pendingReports)}</strong></div><span class="mini-symbol">${icon("file")}</span></article>
-        <article class="card mini-card"><div><span>Membros online</span><strong>${stats.onlineAvailable ? formatNumber(stats.online) : "—"}</strong></div><span class="mini-symbol">${icon("usersRound")}</span></article></div>`;
+      ${reviewQueueSection}<div class="bottom-grid">${miniCards}</div>`;
     document.querySelector("#page-content").innerHTML = `${pageHeading("dashboard", '<button class="button primary" data-go="members">' + icon("search") + "Pesquisar membro</button>")}${section}`;
   });
 }
@@ -444,10 +476,11 @@ function renderStatistics() {
     const counts = [
       ["Membros", stats.members, "users"], ["Banimentos", stats.bans, "ban"],
       ["Advertências", stats.warnings, "alert"], ["Timeouts", stats.timeouts, "clock"],
-      ["Atendimentos abertos", stats.openTickets, "ticket"], ["Apelações pendentes", stats.pendingAppeals, "alert"],
-      ["Denúncias pendentes", stats.pendingReports, "file"],
       ["Equipe online no cache", stats.onlineAvailable ? stats.online : "—", "usersRound"],
     ];
+    if (hasPermission("tickets.manage")) counts.push(["Atendimentos abertos", stats.openTickets, "ticket"]);
+    if (hasPermission("appeals.manage")) counts.push(["Apelações pendentes", stats.pendingAppeals, "alert"]);
+    if (hasPermission("reports.manage")) counts.push(["Denúncias em atendimento", stats.pendingReports, "file"]);
     document.querySelector("#page-content").innerHTML = `${pageHeading("statistics")}${statsFreshness()}<div class="stats-grid">${counts.map(([label, value, glyph]) => `<article class="card stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon(glyph)}</span></div><strong class="stat-value">${formatNumber(value)}</strong><div class="stat-foot">Dados sincronizados com o Discord</div></article>`).join("")}</div><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Panorama da equipe</h2><p>Atividade diária registrada pelo painel e pelo bot</p></div></div><div class="chart-wrap">${renderChart(stats.daily)}</div></article><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Crescimento da comunidade</h2><p>Variação líquida desde a sincronização do bot</p></div></div><div class="chart-wrap">${renderGrowthChart(stats.growth)}</div></article>`;
   });
 }
@@ -792,35 +825,190 @@ async function renderStaffActivity() {
 }
 
 async function renderAppeals() {
-  const status = state.appealStatus || "pending";
-  const { appeals } = await api(`/api/appeals?status=${status}`);
+  document.querySelector("#page-content").innerHTML = `${pageHeading("appeals")}
+    <section class="appeal-queue-controls">
+      <div id="appeal-tabs" class="appeal-tabs" role="tablist" aria-label="Status das apelações"></div>
+      <div class="appeal-filter-bar">
+        <label class="appeal-search">${icon("search")}<input class="input" type="search" id="appeal-search" maxlength="100" placeholder="Buscar membro, ID ou protocolo" value="${escapeHtml(state.appealSearch)}" autocomplete="off"></label>
+        <label class="appeal-filter-field"><span>Punição</span><select class="select" id="appeal-action"><option value="">Todas</option><option value="ban" ${state.appealAction === "ban" ? "selected" : ""}>Banimento</option><option value="kick" ${state.appealAction === "kick" ? "selected" : ""}>Expulsão</option><option value="timeout" ${state.appealAction === "timeout" ? "selected" : ""}>Timeout</option><option value="warn" ${state.appealAction === "warn" ? "selected" : ""}>Advertência</option></select></label>
+        <label class="appeal-filter-field"><span>De</span><input class="input" type="date" id="appeal-from" value="${escapeHtml(state.appealFrom)}"></label>
+        <label class="appeal-filter-field"><span>Até</span><input class="input" type="date" id="appeal-to" value="${escapeHtml(state.appealTo)}"></label>
+        <button class="button appeal-clear-filters" type="button" data-appeal-clear>Limpar filtros</button>
+      </div>
+    </section>
+    <div class="appeal-results-meta" id="appeal-results-meta" aria-live="polite"></div>
+    <div class="appeal-list" id="appeal-list"><div class="loading-lines"><span></span><span></span><span></span></div></div>
+    <nav class="appeal-pagination" id="appeal-pagination" aria-label="Paginação das apelações"></nav>`;
+
+  const load = () => loadAppealResults().catch((error) => toast(error.message, "error"));
+  const search = document.querySelector("#appeal-search");
+  search.addEventListener("input", () => {
+    state.appealSearch = search.value.trim();
+    state.appealOffset = 0;
+    clearTimeout(state.appealSearchTimer);
+    state.appealSearchTimer = setTimeout(load, 250);
+  });
+  document.querySelector("#appeal-action").addEventListener("change", (event) => {
+    state.appealAction = event.currentTarget.value;
+    state.appealOffset = 0;
+    load();
+  });
+  document.querySelector("#appeal-from").addEventListener("change", (event) => {
+    state.appealFrom = event.currentTarget.value;
+    state.appealOffset = 0;
+    load();
+  });
+  document.querySelector("#appeal-to").addEventListener("change", (event) => {
+    state.appealTo = event.currentTarget.value;
+    state.appealOffset = 0;
+    load();
+  });
+  document.querySelector("[data-appeal-clear]").addEventListener("click", () => {
+    clearTimeout(state.appealSearchTimer);
+    state.appealSearch = "";
+    state.appealAction = "";
+    state.appealFrom = "";
+    state.appealTo = "";
+    state.appealOffset = 0;
+    renderAppeals().catch((error) => toast(error.message, "error"));
+  });
+  await loadAppealResults();
+}
+
+async function loadAppealResults() {
+  const requestId = ++state.appealRequestId;
+  const params = new URLSearchParams({
+    status: state.appealStatus || "pending",
+    limit: "25",
+    offset: String(state.appealOffset),
+  });
+  if (state.appealSearch) params.set("q", state.appealSearch);
+  if (state.appealAction) params.set("action", state.appealAction);
+  if (state.appealFrom) params.set("from", state.appealFrom);
+  if (state.appealTo) params.set("to", state.appealTo);
+  const list = document.querySelector("#appeal-list");
+  if (!list) return;
+  list.innerHTML = '<div class="loading-lines"><span></span><span></span><span></span></div>';
+
+  let data;
+  try {
+    data = await api(`/api/appeals?${params.toString()}`);
+  } catch (error) {
+    if (requestId === state.appealRequestId && document.querySelector("#appeal-list")) {
+      list.innerHTML = emptyState("Não foi possível carregar", error.message, "refresh");
+    }
+    throw error;
+  }
+  if (requestId !== state.appealRequestId || !document.querySelector("#appeal-list")) return;
+  if (data.total > 0 && state.appealOffset >= data.total) {
+    state.appealOffset = Math.floor((data.total - 1) / data.limit) * data.limit;
+    return loadAppealResults();
+  }
+
   const tabs = [["pending", "Pendentes"], ["accepted", "Aceitas"], ["rejected", "Recusadas"]];
-  const rows = appeals.map((appeal) => `<article class="card appeal-card">
-    <div class="appeal-card-head"><div><span class="badge purple">Apelação #${appeal.id}</span><span class="badge">Caso #${appeal.action_id} · ${escapeHtml(appeal.action)}</span></div><time>${formatDate(appeal.created_at)}</time></div>
-    <div class="appeal-member"><strong>${escapeHtml(appeal.member_tag)}</strong><span>${escapeHtml(appeal.member_id)}</span></div>
-    <div class="appeal-case"><strong>Motivo original</strong><p>${escapeHtml(appeal.case_reason)}</p>${appeal.evidence_url ? `<a href="${escapeHtml(appeal.evidence_url)}" target="_blank" rel="noopener noreferrer">Ver evidência ${icon("arrow")}</a>` : ""}</div>
-    <div class="appeal-statement"><strong>Contestação do membro</strong><p>${escapeHtml(appeal.statement)}</p></div>
-    ${appeal.status === "pending" ? `<div class="appeal-actions"><button class="button primary" data-appeal-decision="accepted" data-appeal-id="${appeal.id}">Aceitar</button><button class="button danger" data-appeal-decision="rejected" data-appeal-id="${appeal.id}">Recusar</button></div>` : `<div class="appeal-decision"><strong>Decisão · ${appeal.status === "accepted" ? "Aceita" : "Recusada"} por ${escapeHtml(appeal.reviewer_tag || "staff")}</strong><p>${escapeHtml(appeal.decision || "")}</p></div>`}
-  </article>`).join("");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("appeals")}<div class="toolbar appeal-tabs">${tabs.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-appeal-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${appeals.length} apelações</span></div><div class="appeal-list">${rows || emptyState("Nenhuma apelação", "As contestações dos membros aparecerão aqui.", "alert")}</div>`;
+  const actionLabels = { ban: "Banimento", kick: "Expulsão", timeout: "Timeout", warn: "Advertência" };
+  const statusLabels = { pending: "Pendente", accepted: "Aceita", rejected: "Recusada" };
+  document.querySelector("#appeal-tabs").innerHTML = tabs.map(([key, label]) => `<button class="appeal-tab ${state.appealStatus === key ? "active" : ""}" type="button" role="tab" data-appeal-status="${key}" aria-selected="${state.appealStatus === key}">${label}<span>${formatNumber(data.counts[key] || 0)}</span></button>`).join("");
+  const rows = data.appeals.map((appeal) => {
+    const timeline = [
+      { title: "Punição aplicada", detail: `por ${appeal.case_actor_tag}`, at: appeal.case_created_at },
+      { title: "Apelação enviada", detail: `por ${appeal.member_tag}`, at: appeal.created_at },
+      ...(appeal.reviewed_at ? [{ title: "Decisão registrada", detail: `por ${appeal.reviewer_tag || "staff"}`, at: appeal.reviewed_at }] : []),
+    ];
+    return `<article class="card appeal-card">
+      <header class="appeal-card-head">
+        <div class="appeal-reference"><span class="appeal-reference-id">Apelação #${appeal.id}</span><span>Caso #${appeal.action_id} · ${escapeHtml(actionLabels[appeal.action] || appeal.action)}</span><span class="appeal-status-badge ${appeal.status}">${escapeHtml(statusLabels[appeal.status] || appeal.status)}</span></div>
+        <time>${formatDate(appeal.created_at)}</time>
+      </header>
+      <div class="appeal-member">${avatar(appeal.member_avatar, appeal.member_tag, "appeal-member-avatar")}<div><strong>${escapeHtml(appeal.member_tag)}</strong><span>ID Discord · ${escapeHtml(appeal.member_id)}</span></div><button class="button small appeal-copy-id" type="button" data-copy-id="${escapeHtml(appeal.member_id)}">Copiar ID</button></div>
+      <div class="appeal-details">
+        <section class="appeal-case"><strong>Motivo original</strong><p>${escapeHtml(appeal.case_reason)}</p>${appeal.evidence_url ? `<a href="${escapeHtml(appeal.evidence_url)}" target="_blank" rel="noopener noreferrer">Ver evidência ${icon("arrow")}</a>` : ""}</section>
+        <section class="appeal-statement"><strong>Contestação do membro</strong><p>${escapeHtml(appeal.statement)}</p></section>
+      </div>
+      <section class="appeal-history"><h3>Histórico do caso</h3><ol>${timeline.map((item) => `<li><span class="appeal-history-dot"></span><div><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.detail)}</span></div><time title="${escapeHtml(formatDate(item.at))}">${escapeHtml(timeAgo(item.at))}</time></li>`).join("")}</ol></section>
+      ${appeal.status === "pending" ? `<footer class="appeal-review"><span>Aceitar não remove automaticamente a punição no Discord.</span><div class="appeal-actions"><button class="button" type="button" data-appeal-decision="rejected" data-appeal-id="${appeal.id}">Recusar</button><button class="button primary" type="button" data-appeal-decision="accepted" data-appeal-id="${appeal.id}">Aceitar</button></div></footer>` : `<div class="appeal-decision"><strong>Decisão por ${escapeHtml(appeal.reviewer_tag || "staff")}</strong><p>${escapeHtml(appeal.decision || "")}</p></div>`}
+    </article>`;
+  }).join("");
+  const hasFilters = Boolean(state.appealSearch || state.appealAction || state.appealFrom || state.appealTo);
+  list.innerHTML = rows || emptyState(
+    hasFilters ? "Nenhum resultado encontrado" : "Nenhuma apelação nesta fila",
+    hasFilters ? "Ajuste ou limpe os filtros para ampliar a busca." : "Novas contestações dos membros aparecerão aqui.",
+    "alert",
+  );
+  const start = data.total ? data.offset + 1 : 0;
+  const end = Math.min(data.offset + data.appeals.length, data.total);
+  document.querySelector("#appeal-results-meta").textContent = `${start}–${end} de ${formatNumber(data.total)} ${data.total === 1 ? "resultado" : "resultados"}`;
+  document.querySelector("#appeal-pagination").innerHTML = data.total > data.limit
+    ? `<button class="button small" type="button" data-appeal-page="previous" ${data.offset === 0 ? "disabled" : ""}>Anterior</button><span>Página ${Math.floor(data.offset / data.limit) + 1} de ${Math.ceil(data.total / data.limit)}</span><button class="button small" type="button" data-appeal-page="next" ${data.offset + data.appeals.length >= data.total ? "disabled" : ""}>Próxima</button>`
+    : "";
+
   document.querySelectorAll("[data-appeal-status]").forEach((button) => button.addEventListener("click", () => {
     state.appealStatus = button.dataset.appealStatus;
-    renderAppeals();
+    state.appealOffset = 0;
+    loadAppealResults().catch((error) => toast(error.message, "error"));
+  }));
+  document.querySelectorAll("[data-appeal-page]").forEach((button) => button.addEventListener("click", () => {
+    state.appealOffset += button.dataset.appealPage === "next" ? data.limit : -data.limit;
+    loadAppealResults().catch((error) => toast(error.message, "error"));
+  }));
+  document.querySelectorAll("[data-copy-id]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyId);
+      toast("ID copiado.");
+    } catch (error) { toast("Não foi possível copiar o ID neste navegador.", "error"); }
   }));
   document.querySelectorAll("[data-appeal-decision]").forEach((button) => button.addEventListener("click", async () => {
     const accepted = button.dataset.appealDecision === "accepted";
-    const decision = await promptModal(accepted ? "Aceitar apelação" : "Recusar apelação",
-      "Explique a decisão. Aceitar registra a revisão, mas não remove automaticamente a punição no Discord.", [], "Justificativa");
+    const appeal = data.appeals.find((item) => String(item.id) === button.dataset.appealId);
+    if (!appeal) return toast("Esta apelação não está mais disponível.", "error");
+    const decision = await appealDecisionModal(appeal, accepted);
     if (!decision) return;
+    button.disabled = true;
     try {
       await api(`/api/appeals/${button.dataset.appealId}`, {
         method: "PATCH",
         body: JSON.stringify({ status: button.dataset.appealDecision, decision }),
       });
-      toast("Decisão registrada e membro notificado.");
-      renderAppeals();
-    } catch (error) { toast(error.message, "error"); }
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, "error");
+      return;
+    }
+    toast("Decisão registrada e membro notificado.");
+    loadAppealResults().catch((error) => toast(`Decisão registrada, mas a fila não atualizou: ${error.message}`, "error"));
   }));
+}
+
+function appealDecisionModal(appeal, accepted) {
+  return new Promise((resolve) => {
+    const action = accepted ? "aceitar" : "recusar";
+    showModal(`<div class="modal-head"><div><span class="eyebrow">REVISÃO DA APELAÇÃO #${appeal.id}</span><h2>Confirmar ${action}</h2><p>${accepted ? "A decisão será registrada e enviada ao membro; a punição no Discord não é removida automaticamente." : "A decisão e a justificativa serão registradas e enviadas ao membro."}</p></div><button class="icon-button" type="button" data-appeal-cancel aria-label="Fechar">${icon("close")}</button></div>
+      <div class="appeal-review-summary"><strong>${escapeHtml(appeal.member_tag)}</strong><span>Caso #${appeal.action_id} · ${escapeHtml(appeal.action)}</span></div>
+      <form class="appeal-decision-form" id="appeal-decision-form"><div class="field"><label for="appeal-decision-text">Justificativa da decisão</label><textarea class="textarea" id="appeal-decision-text" name="decision" minlength="5" maxlength="1000" required placeholder="Explique a decisão de forma clara para o membro."></textarea><small>Entre 5 e 1.000 caracteres. Esta justificativa ficará no histórico.</small></div><div class="modal-foot"><button class="button" type="button" data-appeal-cancel>Voltar</button><button class="button ${accepted ? "primary" : "danger"}" type="submit">Confirmar ${action}</button></div></form>`);
+    const backdrop = document.querySelector(".modal-backdrop");
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) resolve("");
+    });
+    document.querySelectorAll("[data-appeal-cancel]").forEach((button) => button.addEventListener("click", () => {
+      closeModal();
+      resolve("");
+    }));
+    const form = document.querySelector("#appeal-decision-form");
+    const textarea = document.querySelector("#appeal-decision-text");
+    textarea.focus();
+    textarea.addEventListener("input", () => textarea.setCustomValidity(""));
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const decision = new FormData(form).get("decision").trim();
+      if (decision.length < 5) {
+        textarea.setCustomValidity("A justificativa precisa ter pelo menos 5 caracteres.");
+        textarea.reportValidity();
+        return;
+      }
+      closeModal();
+      resolve(decision);
+    });
+  });
 }
 
 function renderReportAttachments() {
