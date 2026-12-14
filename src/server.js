@@ -709,16 +709,16 @@ app.get("/api/appeal/session", authenticateAppealUser(), (req, res) => {
   });
 });
 
-app.get("/api/report/session", authenticateGuildMember(), (req, res) => {
+app.get("/api/report/session", authenticateAppealUser(), (req, res) => {
   if (!req.session.csrf) {
     req.session.csrf = crypto.randomBytes(32).toString("base64url");
     markSessionDirty(req);
   }
   res.json({
     user: {
-      id: req.streamUser.user.id,
-      username: req.streamUser.user.username,
-      avatar: req.streamUser.user.displayAvatarURL({ size: 96, extension: "png" }),
+      id: req.appealUser.user.id,
+      username: req.appealUser.user.username,
+      avatar: req.session.discordAvatar || defaultDiscordAvatarUrl(req.appealUser.user.id),
     },
     csrf: req.session.csrf,
   });
@@ -788,7 +788,7 @@ app.post("/api/reports", mutating, appealLimiter, authenticateGuildMember(), rec
   res.status(201).json({ id: report.id });
 }));
 
-app.get("/api/my/reports", authenticateGuildMember(), (req, res) => {
+app.get("/api/my/reports", authenticateAppealUser(), (req, res) => {
   const reports = db.prepare(`
     SELECT r.id, r.target_id, r.target_tag, r.status, r.conversation_status, r.created_at, r.updated_at,
       (SELECT body FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
@@ -796,22 +796,22 @@ app.get("/api/my/reports", authenticateGuildMember(), (req, res) => {
     FROM member_reports r
     WHERE r.guild_id = ? AND r.reporter_id = ?
     ORDER BY r.updated_at DESC LIMIT 50
-  `).all(req.streamUser.guild.id, req.streamUser.user.id);
+  `).all(req.appealUser.guildId, req.appealUser.user.id);
   res.json({ reports });
 });
 
-app.get("/api/my/reports/:id", authenticateGuildMember(), (req, res) => {
+app.get("/api/my/reports/:id", authenticateAppealUser(), (req, res) => {
   const report = db.prepare(`
     SELECT * FROM member_reports WHERE id = ? AND guild_id = ? AND reporter_id = ?
-  `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+  `).get(req.params.id, req.appealUser.guildId, req.appealUser.user.id);
   if (!report) return res.status(404).json({ error: "Atendimento não encontrado." });
   res.json({ report, messages: reportThreadMessages(report.id) });
 });
 
-app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateGuildMember(), receiveReportAttachments, asyncRoute(async (req, res) => {
+app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateAppealUser(), receiveReportAttachments, asyncRoute(async (req, res) => {
   const report = db.prepare(`
     SELECT * FROM member_reports WHERE id = ? AND guild_id = ? AND reporter_id = ?
-  `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+  `).get(req.params.id, req.appealUser.guildId, req.appealUser.user.id);
   if (!report) {
     await removePendingReportFiles(req.files || []);
     return res.status(404).json({ error: "Atendimento não encontrado." });
@@ -822,15 +822,15 @@ app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateGu
   }
   const { messageId } = await saveReportMessage({
     report,
-    actorId: req.streamUser.user.id,
-    actorTag: req.streamUser.user.tag,
+    actorId: req.appealUser.user.id,
+    actorTag: req.appealUser.user.tag,
     authorType: "reporter",
     body: req.body.message,
     files: req.files || [],
     conversationStatus: "waiting_staff",
   });
-  void notifyStaff(req.streamUser.guild, db,
-    `Nova mensagem no atendimento de denúncia #${report.id} enviada por ${req.streamUser.user.tag}.`)
+  void client.guilds.fetch(req.appealUser.guildId).then((guild) => notifyStaff(guild, db,
+    `Nova mensagem no atendimento de denúncia #${report.id} enviada por ${req.appealUser.user.tag}.`))
     .catch((error) => console.error(`Falha ao notificar sobre a mensagem da denúncia #${report.id}:`, error));
   events.emit("update", { type: "report", id: report.id, messageId, status: "waiting_staff" });
   res.status(201).json({ ok: true });
@@ -919,16 +919,20 @@ app.patch("/api/report-tickets/:id", mutating, authenticateStaff("reports.manage
   res.json({ ok: true });
 });
 
-app.get("/api/reports/:reportId/attachments/:attachmentId", authenticateGuildMember(), (req, res) => {
+app.get("/api/reports/:reportId/attachments/:attachmentId", authenticateAppealUser(), (req, res) => {
   const attachment = db.prepare(`
     SELECT a.*, r.reporter_id FROM member_report_attachments a
     JOIN member_reports r ON r.id = a.report_id
     WHERE a.id = ? AND a.report_id = ? AND r.guild_id = ?
-  `).get(req.params.attachmentId, req.params.reportId, req.streamUser.guild.id);
+  `).get(req.params.attachmentId, req.params.reportId, req.appealUser.guildId);
   if (!attachment) return res.status(404).json({ error: "Anexo não encontrado." });
-  if (attachment.reporter_id !== req.streamUser.user.id && !req.streamUser.access.can("reports.manage")) {
-    return res.status(403).json({ error: "Você não pode acessar este anexo." });
+  if (attachment.reporter_id !== req.appealUser.user.id) {
+    return authenticateStaff("reports.manage")(req, res, () => sendReportAttachment(res, attachment));
   }
+  return sendReportAttachment(res, attachment);
+});
+
+function sendReportAttachment(res, attachment) {
   if (path.basename(attachment.storage_name) !== attachment.storage_name) {
     return res.status(404).json({ error: "Anexo não encontrado." });
   }
@@ -944,7 +948,7 @@ app.get("/api/reports/:reportId/attachments/:attachmentId", authenticateGuildMem
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "private, no-store");
   stream.pipe(res);
-});
+}
 
 app.get("/api/reports", authenticateStaff("reports.manage"), (req, res) => {
   const status = ["pending", "resolved", "dismissed"].includes(req.query.status)
