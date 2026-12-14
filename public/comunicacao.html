@@ -81,43 +81,83 @@
       </section>
 
       <section class="room-stage hidden" id="room-stage">
-        <div class="stage-header">
-          <div>
-            <span class="stage-eyebrow">Sala ativa</span>
-            <h2 id="stage-name"></h2>
+        <div class="stage-header room-header">
+          <div class="room-header-left">
+            <button class="room-home" aria-label="Voltar">⌂</button>
+            <button class="room-mic-mini" id="header-mic" aria-label="Microfone">)))</button>
+            <strong id="stage-name"></strong>
+            <span class="room-code" id="stage-code"></span>
+            <span class="room-private" id="stage-private">Privada</span>
           </div>
-          <button class="leave-button" id="leave-room">Sair</button>
+          <div class="room-header-actions">
+            <button id="invite-room">+ Convidar</button>
+            <button id="not-discord">No Discord</button>
+            <button id="manage-room">Gerenciar sala</button>
+            <button class="red-button" id="pro-room">Pro</button>
+            <button class="header-menu">⋮</button>
+          </div>
+        </div>
+        <div class="room-notice">
+          <span>→</span>
+          <span>Você está como convidado. Criar uma conta garante seu nome, pontos e suas configurações.</span>
+          <button id="close-notice" aria-label="Fechar">×</button>
         </div>
         <div class="stage-grid">
-          <div class="video-stage" id="video-stage">
-            <div class="waiting-stream" id="waiting-stream">
-              <span class="waiting-icon">
-                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
-              </span>
-              <p>Ninguém está transmitindo</p>
+          <aside class="people-panel">
+            <h3>Pessoas <span id="people-count">1</span></h3>
+            <div id="participants-list"></div>
+          </aside>
+          <div class="room-main">
+            <div class="video-stage" id="video-stage">
+              <div class="waiting-stream" id="waiting-stream">
+                <h2>Sua sala está pronta</h2>
+                <p>Mostre a sua tela, ou clique em "câmera" quem tiver o link entra na hora sem instalar nada.</p>
+                <button class="share-main" id="share-screen-main">Compartilhar tela</button>
+                <div class="quick-actions">
+                  <button>Câmera</button>
+                  <button>Fonte de vídeo</button>
+                  <button>Ferramentas</button>
+                </div>
+              </div>
+              <video id="screen-video" autoplay playsinline></video>
             </div>
-            <video id="screen-video" autoplay playsinline></video>
+            <div class="room-link-row">
+              <label>Chame a galera</label>
+              <div class="room-link-copy">
+                <input id="room-link-input" readonly>
+                <button id="copy-room-link">Copiar</button>
+              </div>
+            </div>
+            <div class="watch-count"><span id="watch-count">0</span> assistindo</div>
+            <div class="sponsored-card">
+              <div class="sponsored-art">N</div>
+              <div><span>PATROCINADO</span><strong>Hyze Cloud</strong></div>
+            </div>
           </div>
-          <aside class="room-sidebar">
-            <div class="participants">
-              <h3>Participantes</h3>
-              <div id="participants-list"></div>
+          <aside class="chat-panel">
+            <div class="chat-header">
+              <strong>Chat</strong>
+              <div><button aria-label="Buscar">⌕</button><button aria-label="Notificar">♧</button><button aria-label="Mensagens">♚</button></div>
             </div>
-            <div class="chat">
-              <h3>Chat</h3>
-              <div id="chat-messages" class="chat-messages"></div>
-              <form id="chat-form">
-                <input name="message" maxlength="1000" placeholder="Enviar mensagem" autocomplete="off">
-                <button type="submit" aria-label="Enviar">›</button>
-              </form>
+            <div id="chat-messages" class="chat-messages">
+              <div class="chat-empty">
+                <div class="chat-empty-icon">•••</div>
+                <strong>Nenhuma mensagem ainda</strong>
+                <span>Diga oi para quem chegar</span>
+              </div>
             </div>
+            <form id="chat-form" class="chat-input">
+              <input name="message" maxlength="1000" placeholder="Mensagem..." autocomplete="off">
+              <button type="submit" aria-label="Enviar">➤</button>
+            </form>
           </aside>
         </div>
         <div class="stream-controls">
-          <button id="toggle-mic" title="Microfone"><span>M</span><small>Microfone</small></button>
-          <button id="toggle-audio" title="Áudio"><span>A</span><small>Áudio</small></button>
-          <button class="share" id="share-screen" title="Compartilhar tela"><span>S</span><small>Transmitir</small></button>
-          <button class="end" id="end-room" title="Sair da sala"><span>X</span><small>Sair</small></button>
+          <button class="control-mic red" id="toggle-mic">M <small>Gravar</small></button>
+          <button class="control-small" id="toggle-audio">A <small>Áudio</small></button>
+          <button class="control-small" id="share-screen">S <small>Tela</small></button>
+          <button class="control-small" id="open-tools">T <small>Ferramentas</small></button>
+          <button class="control-end" id="end-room">Sair</button>
         </div>
       </section>
     </main>

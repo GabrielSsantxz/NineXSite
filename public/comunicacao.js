@@ -152,6 +152,11 @@ function showRoom() {
   $(".public-rooms").classList.add("hidden");
   $("#room-stage").classList.remove("hidden");
   $("#stage-name").textContent = state.room.name;
+  $("#stage-code").textContent = state.room.code || "";
+  $("#stage-private").textContent = state.room.is_private ? "Privada" : "Pública";
+  const inviteUrl = `${location.origin}/invite/${state.room.code}`;
+  $("#room-link-input").value = inviteUrl;
+  $("#people-count").textContent = String(state.participants.length);
   renderParticipants(state.participants);
   loadMessages();
   connectSocket();
@@ -178,6 +183,7 @@ function renderMessages(messages) {
 }
 
 function renderParticipants(participants) {
+  $("#people-count").textContent = String(participants.length);
   const holder = $("#participants-list");
   holder.innerHTML = participants.map((participant) => `
     <div class="participant">
@@ -340,6 +346,21 @@ function setupEvents() {
     $("#rooms-grid").classList.toggle("hidden");
   });
   $("#share-screen").addEventListener("click", shareScreen);
+  $("#share-screen-main").addEventListener("click", shareScreen);
+  $("#header-mic").addEventListener("click", toggleMic);
+  $("#copy-room-link").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#room-link-input").value);
+      toast("Link copiado.");
+    } catch {
+      $("#room-link-input").select();
+      document.execCommand("copy");
+    }
+  });
+  $("#invite-room").addEventListener("click", async () => {
+    await $("#copy-room-link").click();
+  });
+  $("#close-notice").addEventListener("click", () => $(".room-notice").remove());
   $("#toggle-mic").addEventListener("click", toggleMic);
   $("#toggle-audio").addEventListener("click", () => {
     const video = $("#screen-video");
