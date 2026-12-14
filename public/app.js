@@ -790,17 +790,21 @@ function filterStaffDirectory() {
 async function renderRoles() {
   const data = await api("/api/roles");
   document.querySelector("#page-content").innerHTML = `${pageHeading("roles")}<section class="card role-toolbar"><div><h2>Autorizar um cargo</h2><p>Cadastre pelo ID do Discord e escolha o que ele pode acessar no painel.</p></div><button class="button primary" data-add-role>Adicionar por ID</button></section><div class="table-wrap"><table><thead><tr><th>Cargo</th><th>Nível</th><th>Permissões</th><th>Integrantes em cache</th><th></th></tr></thead><tbody>${data.roles.map((role) => `<tr><td><strong>${escapeHtml(role.name)}</strong><span class="subtle-copy"><br>${escapeHtml(role.id)}</span></td><td>${role.rank}</td><td>${role.permissions.includes("*") ? '<span class="badge purple">Acesso total</span>' : `<span class="badge">${role.permissions.length} permissões</span>`}</td><td>${role.memberCount}</td><td><button class="button small" data-edit-role="${escapeHtml(role.id)}">Editar permissões</button></td></tr>`).join("") || `<tr><td colspan="5">${emptyState("Nenhum cargo gerenciado", "Adicione um cargo pelo ID para liberar acesso ao painel.", "shield")}</td></tr>`}</tbody></table></div><p class="subtle-copy role-hierarchy-note">Você só pode editar cargos com nível inferior ao seu. O nível configurado nunca pode alcançar ou ultrapassar sua autoridade atual.</p>`;
-  document.querySelector("[data-add-role]").addEventListener("click", () => openRoleModal());
-  document.querySelectorAll("[data-edit-role]").forEach((button) => button.addEventListener("click", () => openRoleModal(data.roles.find((role) => role.id === button.dataset.editRole))));
+  document.querySelector("[data-add-role]").addEventListener("click", () => openRoleModal(null, data.knownPermissions));
+  document.querySelectorAll("[data-edit-role]").forEach((button) => button.addEventListener("click", () => openRoleModal(
+    data.roles.find((role) => role.id === button.dataset.editRole),
+    data.knownPermissions,
+  )));
 }
 
-function openRoleModal(role) {
+function openRoleModal(role, knownPermissions = Object.keys(permissionNames)) {
   const isNewRole = !role;
   const roleData = role || { id: "", name: "novo cargo", rank: 0, permissions: ["site.access"] };
   const permissionChecks = (entries) => entries.map(([key, label]) => `<label class="permission-option"><input type="checkbox" name="permission" value="${key}" ${roleData.permissions.includes("*") || roleData.permissions.includes(key) ? "checked" : ""}>${escapeHtml(label)}</label>`).join("");
-  const generalPermissions = Object.entries(permissionNames).filter(([key]) => !key.startsWith("streams.") && !key.startsWith("appeals."));
-  const appealPermissions = Object.entries(permissionNames).filter(([key]) => key.startsWith("appeals."));
-  const streamPermissions = Object.entries(permissionNames).filter(([key]) => key.startsWith("streams."));
+  const permissionEntries = knownPermissions.map((key) => [key, permissionNames[key] || key]);
+  const generalPermissions = permissionEntries.filter(([key]) => !key.startsWith("streams.") && !key.startsWith("appeals."));
+  const appealPermissions = permissionEntries.filter(([key]) => key.startsWith("appeals."));
+  const streamPermissions = permissionEntries.filter(([key]) => key.startsWith("streams."));
   const roleIdField = isNewRole
     ? '<div class="field"><label for="role-id">ID do cargo Discord</label><input class="input" id="role-id" name="roleId" type="text" inputmode="numeric" minlength="17" maxlength="20" pattern="[0-9]{17,20}" autocomplete="off" placeholder="Ex.: 123456789012345678" required><small>Copie o ID do cargo no Discord com o Modo Desenvolvedor ativado.</small></div>'
     : "";

@@ -16,7 +16,12 @@ process.env.STAFF_ROLE_PERMISSIONS = JSON.stringify({
 });
 
 const db = require("../src/database");
-const { getActorAccess, roleDefinition, validateRolePermissions } = require("../src/permissions");
+const {
+  KNOWN_PERMISSIONS,
+  getActorAccess,
+  roleDefinition,
+  validateRolePermissions,
+} = require("../src/permissions");
 const { applyModeration } = require("../src/moderation");
 
 test("cargo configurado como dono recebe acesso total e ignora overrides antigos", () => {
@@ -93,6 +98,15 @@ test("permissoes de apelação são granulares e reconhecidas pelo controle de c
   assert.equal(access.can("appeals.reverse"), false);
   assert.equal(validateRolePermissions(["site.access", "appeals.manage"], 29, access), null);
   assert.equal(validateRolePermissions(["site.access", "appeals.manage", "appeals.notes"], 29, access).status, 403);
+});
+
+test("lista do painel contém todas as permissões reconhecidas pelo backend", () => {
+  const appSource = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+  const permissionBlock = appSource.match(/const permissionNames = \{([\s\S]*?)\n\};/)?.[1];
+  assert.ok(permissionBlock);
+  const frontendPermissions = [...permissionBlock.matchAll(/"([^"]+)":/g)].map((match) => match[1]);
+
+  assert.deepEqual([...frontendPermissions].sort(), [...KNOWN_PERMISSIONS].sort());
 });
 
 test("permissoes de salas podem ser concedidas separadamente por cargo", () => {

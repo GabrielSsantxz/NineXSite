@@ -12,7 +12,13 @@ const multer = require("multer");
 const { WebSocketServer, WebSocket } = require("ws");
 const { Client, EmbedBuilder, GatewayIntentBits, Partials, PermissionFlagsBits, ChannelType } = require("discord.js");
 const db = require("./database");
-const { configuredRoles, getActorAccess, roleDefinition, validateRolePermissions } = require("./permissions");
+const {
+  KNOWN_PERMISSIONS,
+  configuredRoles,
+  getActorAccess,
+  roleDefinition,
+  validateRolePermissions,
+} = require("./permissions");
 const { applyModeration } = require("./moderation");
 const { recordActivity } = require("./audit");
 const { notifyStaff } = require("./notifications");
@@ -2003,7 +2009,7 @@ app.get("/api/roles", authenticateStaff("roles.manage"), (req, res) => {
       memberCount,
     };
   }).filter(Boolean).sort((a, b) => b.rank - a.rank);
-  res.json({ roles });
+  res.json({ roles, knownPermissions: KNOWN_PERMISSIONS });
 });
 
 app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) => {
