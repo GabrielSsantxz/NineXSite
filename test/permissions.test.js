@@ -53,6 +53,7 @@ test("combina permissoes de cargos autorizados e ignora cargos comuns", () => {
   assert.equal(access.rank, 40);
   assert.equal(access.can("moderation.timeout"), true);
   assert.equal(access.can("moderation.ban"), false);
+  assert.equal(access.can("reports.manage"), false);
   assert.deepEqual(access.roleIds, ["mod-role"]);
 });
 
@@ -68,6 +69,8 @@ test("permissoes antigas de configuracao mantem acesso completo ao gerenciamento
     "streams.manage",
     "streams.moderate",
     "streams.settings",
+    "appeals.manage",
+    "reports.manage",
   ]) {
     assert.equal(access.can(permission), true);
     assert.equal(roleDefinition("legacy-admin-role", db, "guild").permissions.includes(permission), true);
@@ -168,6 +171,7 @@ test("timeout permitido usa API Discord e grava auditoria persistente", async ()
   const result = await applyModeration({
     guild, actor, actorAccess: access, action: "timeout",
     targetId: target.id, reason: "Spam repetido", durationMs: 120_000,
+    evidenceUrl: "https://example.com/evidence",
   });
   const record = db.prepare("SELECT * FROM moderation_actions WHERE id = ?").get(result.id);
 
@@ -176,6 +180,21 @@ test("timeout permitido usa API Discord e grava auditoria persistente", async ()
   assert.equal(record.target_id, target.id);
   assert.equal(record.duration_ms, 120_000);
   assert.equal(record.reason, "Spam repetido");
+  assert.equal(record.evidence_url, "https://example.com/evidence");
+});
+
+test("evidência inválida impede a ação antes de chamar o Discord", async () => {
+  const actor = {
+    id: "111111111111111111",
+    user: { tag: "moderator" },
+    roles: { cache: new Collection([["owner-role", { id: "owner-role" }]]) },
+  };
+  const access = getActorAccess(actor, db, "guild");
+  const guild = { id: "guild", members: { fetch: async () => assert.fail("Não deveria buscar o membro.") } };
+  await assert.rejects(applyModeration({
+    guild, actor, actorAccess: access, action: "warn",
+    targetId: "555555555555555555", reason: "Motivo", evidenceUrl: "javascript:alert(1)",
+  }), (error) => error.status === 400);
 });
 
 test("advertencia removida permanece auditada e deixa de contar como ativa", async () => {

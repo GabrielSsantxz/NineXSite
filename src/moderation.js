@@ -12,7 +12,26 @@ const { EmbedBuilder } = require("discord.js");
 const db = require("./database");
 const { roleDefinition } = require("./permissions");
 
-async function applyModeration({ guild, actor, actorAccess, action, targetId, reason, durationMs, relatedId: warningId }) {
+const activeTimeoutRemovals = new Set();
+function timeoutRemovalKey(guildId, targetId) {
+  return `${guildId}:${targetId}`;
+}
+
+function isTimeoutRemovalBeingRecorded(guildId, targetId) {
+  return activeTimeoutRemovals.has(timeoutRemovalKey(guildId, targetId));
+}
+
+async function applyModeration({
+  guild,
+  actor,
+  actorAccess,
+  action,
+  targetId,
+  reason,
+  durationMs,
+  evidenceUrl = "",
+  relatedId: warningId,
+}) {
   const permission = ACTION_PERMISSION[action];
   if (!permission) throw Object.assign(new Error("Ação de moderação inválida."), { status: 400 });
   if (!actorAccess.can(permission)) throw Object.assign(new Error("Você não tem permissão para esta ação."), { status: 403 });
@@ -22,6 +41,20 @@ async function applyModeration({ guild, actor, actorAccess, action, targetId, re
   if (typeof targetId !== "string" || !/^\d{17,20}$/.test(targetId)) {
     throw Object.assign(new Error("ID de membro inválido."), { status: 400 });
   }
+  if (typeof evidenceUrl !== "string" || evidenceUrl.length > 500) {
+    throw Object.assign(new Error("O link de evidência deve ter até 500 caracteres."), { status: 400 });
+  }
+  if (evidenceUrl) {
+    let parsedEvidence;
+    try {
+      parsedEvidence = new URL(evidenceUrl);
+    } catch {
+      throw Object.assign(new Error("Informe um link de evidência válido."), { status: 400 });
+    }
+    if (!["http:", "https:"].includes(parsedEvidence.protocol)) {
+      throw Object.assign(new Error("O link de evidência deve usar HTTPS ou HTTP."), { status: 400 });
+    }
+  }
   if (action === "timeout" && (!Number.isInteger(durationMs) || durationMs < 60_000 || durationMs > 2_419_200_000)) {
     throw Object.assign(new Error("O timeout deve durar entre 1 minuto e 28 dias."), { status: 400 });
   }
@@ -30,6 +63,8 @@ async function applyModeration({ guild, actor, actorAccess, action, targetId, re
   const auditReason = `${reason.trim()} | ${actor.user?.tag || actor.tag || actor.id} (${actor.id})`.slice(0, 512);
   let target;
   let relatedId = null;
+  let timeoutRemovalKeyToClear = null;
+  let timeoutRemovalTimer = null;
   if (action === "unban") {
     target = await guild.bans.fetch(targetId).catch((error) => {
       if (error.code === 10026) return null;
@@ -50,7 +85,19 @@ async function applyModeration({ guild, actor, actorAccess, action, targetId, re
     if (action === "ban") await target.ban({ reason: auditReason });
     else if (action === "kick") await target.kick(auditReason);
     else if (action === "timeout") await target.timeout(durationMs, auditReason);
-    else if (action === "untimeout") await target.timeout(null, auditReason);
+    else if (action === "untimeout") {
+      timeoutRemovalKeyToClear = timeoutRemovalKey(guild.id, targetId);
+      activeTimeoutRemovals.add(timeoutRemovalKeyToClear);
+      timeoutRemovalTimer = setTimeout(() => activeTimeoutRemovals.delete(timeoutRemovalKeyToClear), 60_000);
+      timeoutRemovalTimer.unref();
+      try {
+        await target.timeout(null, auditReason);
+      } catch (error) {
+        clearTimeout(timeoutRemovalTimer);
+        activeTimeoutRemovals.delete(timeoutRemovalKeyToClear);
+        throw error;
+      }
+    }
     if (action === "unwarn") {
       if (!Number.isInteger(warningId) || warningId < 1) {
         throw Object.assign(new Error("Informe o identificador da advertência a remover."), { status: 400 });
@@ -68,8 +115,8 @@ async function applyModeration({ guild, actor, actorAccess, action, targetId, re
     ? `Advertência #${relatedId} removida: ${reason.trim()}`
     : reason.trim();
   const result = db.prepare(`
-    INSERT INTO moderation_actions (guild_id, actor_id, actor_tag, target_id, target_tag, action, reason, duration_ms, related_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO moderation_actions (guild_id, actor_id, actor_tag, target_id, target_tag, action, reason, duration_ms, evidence_url, related_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     guild.id,
     actor.id,
@@ -79,10 +126,19 @@ async function applyModeration({ guild, actor, actorAccess, action, targetId, re
     action,
     savedReason,
     action === "timeout" ? durationMs : null,
+    evidenceUrl || null,
     relatedId,
   );
 
-  const saved = { id: Number(result.lastInsertRowid), action, targetId, targetTag, reason: savedReason, durationMs };
+  const saved = {
+    id: Number(result.lastInsertRowid),
+    action,
+    targetId,
+    targetTag,
+    reason: savedReason,
+    durationMs,
+    evidenceUrl: evidenceUrl || null,
+  };
   await sendModerationLog(guild, saved, actor.user?.tag || actor.tag || actor.id);
   return saved;
 }
@@ -107,6 +163,7 @@ async function sendModerationLog(guild, action, actorTag) {
       { name: "Responsável", value: actorTag, inline: true },
       { name: "Membro", value: `${action.targetTag} (${action.targetId})`, inline: true },
       { name: "Motivo", value: action.reason.slice(0, 1000) },
+      ...(action.evidenceUrl ? [{ name: "Evidência", value: action.evidenceUrl }] : []),
     )
     .setTimestamp(new Date());
   if (action.durationMs) embed.addFields({ name: "Duração", value: `${Math.round(action.durationMs / 60000)} min`, inline: true });
@@ -115,4 +172,4 @@ async function sendModerationLog(guild, action, actorTag) {
   });
 }
 
-module.exports = { ACTION_PERMISSION, applyModeration };
+module.exports = { ACTION_PERMISSION, applyModeration, isTimeoutRemovalBeingRecorded };

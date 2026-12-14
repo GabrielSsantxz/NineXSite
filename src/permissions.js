@@ -10,6 +10,8 @@ const KNOWN_PERMISSIONS = [
   "moderation.timeout",
   "moderation.ban",
   "tickets.manage",
+  "appeals.manage",
+  "reports.manage",
   "staff.read",
   "roles.manage",
   "settings.manage",
@@ -33,6 +35,8 @@ function effectivePermissions(permissions) {
   const effective = new Set(permissions);
   if (effective.has("settings.manage")) {
     STREAM_PERMISSIONS.forEach((permission) => effective.add(permission));
+    effective.add("appeals.manage");
+    effective.add("reports.manage");
   }
   if (effective.has("streams.manage")) effective.add("streams.moderate");
   if (STREAM_PERMISSIONS.slice(1).some((permission) => effective.has(permission))) {

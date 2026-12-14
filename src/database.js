@@ -27,6 +27,7 @@ db.exec(`
     action TEXT NOT NULL,
     reason TEXT NOT NULL,
     duration_ms INTEGER,
+    evidence_url TEXT,
     related_id INTEGER REFERENCES moderation_actions(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -64,6 +65,10 @@ db.exec(`
     assignee_tag TEXT,
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'closed')),
     internal_note TEXT,
+    first_response_at TEXT,
+    last_member_message_at TEXT,
+    last_staff_message_at TEXT,
+    alert_sent_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     closed_at TEXT
@@ -77,6 +82,43 @@ db.exec(`
     note TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS moderation_appeals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    action_id INTEGER NOT NULL REFERENCES moderation_actions(id),
+    member_id TEXT NOT NULL,
+    member_tag TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK(status IN ('pending', 'accepted', 'rejected')),
+    reviewer_id TEXT,
+    reviewer_tag TEXT,
+    decision TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    reviewed_at TEXT,
+    UNIQUE(guild_id, action_id)
+  );
+  CREATE INDEX IF NOT EXISTS moderation_appeals_queue
+    ON moderation_appeals(guild_id, status, created_at DESC);
+  CREATE TABLE IF NOT EXISTS member_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    reporter_id TEXT NOT NULL,
+    reporter_tag TEXT NOT NULL,
+    target_id TEXT,
+    target_tag TEXT,
+    description TEXT NOT NULL,
+    evidence_url TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK(status IN ('pending', 'resolved', 'dismissed')),
+    reviewer_id TEXT,
+    reviewer_tag TEXT,
+    decision TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    reviewed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS member_reports_queue
+    ON member_reports(guild_id, status, created_at DESC);
   CREATE TABLE IF NOT EXISTS guild_settings (
     guild_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -166,7 +208,34 @@ db.exec(`
     details TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS stream_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_tag TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+      CHECK(status IN ('pending', 'live', 'cancelled', 'failed')),
+    room_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS stream_schedules_due
+    ON stream_schedules(guild_id, status, starts_at);
 `);
+
+for (const [table, column, definition] of [
+  ["moderation_actions", "evidence_url", "TEXT"],
+  ["tickets", "first_response_at", "TEXT"],
+  ["tickets", "last_member_message_at", "TEXT"],
+  ["tickets", "last_staff_message_at", "TEXT"],
+  ["tickets", "alert_sent_at", "TEXT"],
+]) {
+  if (!db.pragma(`table_info(${table})`).some((item) => item.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 if (!db.pragma("table_info(stream_members)").some((column) => column.name === "is_guest")) {
   db.exec("ALTER TABLE stream_members ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0");

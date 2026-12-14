@@ -49,6 +49,41 @@ function detectMessageBurst(messageTimes, key, now, windowSeconds, maxMessages) 
   return false;
 }
 
+function detectRepeatedMessage(messageHistory, key, content, now, windowSeconds, maxRepeats) {
+  const normalized = String(content || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (!normalized) return false;
+  const windowStart = now - windowSeconds * 1000;
+  const recent = (messageHistory.get(key) || [])
+    .filter((entry) => entry.timestamp > windowStart && entry.content === normalized);
+  recent.push({ content: normalized, timestamp: now });
+  if (recent.length >= maxRepeats) {
+    messageHistory.set(key, []);
+    return true;
+  }
+  messageHistory.set(key, recent.slice(-maxRepeats));
+  return false;
+}
+
+function detectMentionFlood(message, maxMentions) {
+  const mentionCount = message.mentions.users.size
+    + message.mentions.roles.size
+    + (message.mentions.everyone ? 1 : 0);
+  return mentionCount >= maxMentions;
+}
+
+function detectRaid(joinTimes, guildId, now, windowSeconds, threshold) {
+  const cutoff = now - windowSeconds * 1000;
+  const recent = (joinTimes.get(guildId) || []).filter((timestamp) => timestamp > cutoff);
+  recent.push(now);
+  joinTimes.set(guildId, recent);
+  return recent.length >= threshold;
+}
+
+function isAutomodExempt(member, exemptRoleIds) {
+  return member.permissions.has(PermissionFlagsBits.Administrator)
+    || member.roles.cache.some((role) => exemptRoleIds.has(role.id));
+}
+
 async function deleteHoneypotHistory(channel, preservedMessageId, authorId, now = Date.now()) {
   const cutoff = now - 7 * 24 * 60 * 60 * 1000;
   let before;
@@ -81,6 +116,19 @@ function seedAutomationSettings(db, guildId) {
     ["anti_spam_max_messages", "6"],
     ["anti_spam_window_seconds", "5"],
     ["anti_spam_timeout_minutes", "5"],
+    ["automod_exempt_role_ids", ""],
+    ["anti_repeat_enabled", "false"],
+    ["anti_repeat_count", "3"],
+    ["anti_repeat_window_seconds", "10"],
+    ["anti_repeat_timeout_minutes", "5"],
+    ["mention_flood_enabled", "false"],
+    ["mention_flood_max", "5"],
+    ["mention_flood_timeout_minutes", "10"],
+    ["raid_enabled", "false"],
+    ["raid_join_threshold", "8"],
+    ["raid_window_seconds", "10"],
+    ["raid_lockdown_enabled", "false"],
+    ["ticket_response_alert_minutes", "30"],
     ["honeypot_enabled", "true"],
     ["honeypot_channel_id", HONEYPOT_DEFAULT_CHANNEL_ID],
     ["honeypot_message", HONEYPOT_DEFAULT_MESSAGE],
@@ -131,6 +179,10 @@ module.exports = {
   claimDueAnnouncements,
   deleteHoneypotHistory,
   detectMessageBurst,
+  detectRepeatedMessage,
+  detectMentionFlood,
+  detectRaid,
+  isAutomodExempt,
   formatMemberMessage,
   isSafeAutoRole,
   seedAutomationSettings,

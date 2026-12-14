@@ -43,7 +43,7 @@ const navGroups = [
   { heading: "GERAL", links: [["dashboard", "Dashboard", "grid", "dashboard.read"], ["statistics", "Estatísticas", "chart", "dashboard.read"]] },
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
-  { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"]] },
+  { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Denúncias", "file", "reports.manage"]] },
   { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
@@ -62,6 +62,8 @@ const pageTitles = {
   roles: ["Cargos e permissões", "Defina acessos e hierarquia sem ultrapassar seu próprio nível."],
   activity: ["Atividade da equipe", "Ações registradas por responsáveis da equipe."],
   tickets: ["Central de suporte", "Atendimentos sincronizados entre o painel e o bot Discord."],
+  appeals: ["Apelações", "Revise contestações de punições enviadas pelos membros."],
+  reports: ["Denúncias", "Analise relatos confidenciais enviados pela comunidade."],
   admin: ["Painel administrativo", "Resumo operacional e atalhos para as configurações principais."],
   channels: ["Canais e logs", "Escolha canais válidos para auditoria e organize os tickets."],
   automation: ["Automações", "Configure mensagens, proteção, cargos automáticos e anúncios agendados."],
@@ -84,6 +86,8 @@ const permissionNames = {
   "moderation.timeout": "Aplicar e remover timeout",
   "moderation.ban": "Banir e desbanir membros",
   "tickets.manage": "Gerenciar atendimentos",
+  "appeals.manage": "Revisar apelações",
+  "reports.manage": "Revisar denúncias",
   "staff.read": "Consultar equipe",
   "roles.manage": "Gerenciar permissões",
   "settings.manage": "Gerenciar configurações",
@@ -397,6 +401,8 @@ function renderDashboard() {
       <div class="activity-list">${actions || emptyState("Tudo tranquilo", "As próximas ações da equipe aparecerão aqui.", "history")}</div></article></div>
       <div class="bottom-grid"><article class="card mini-card"><div><span>Timeouts aplicados</span><strong>${formatNumber(stats.timeouts)}</strong></div><span class="mini-symbol">${icon("clock")}</span></article>
         <article class="card mini-card"><div><span>Atendimentos abertos</span><strong>${formatNumber(stats.openTickets)}</strong></div><span class="mini-symbol">${icon("ticket")}</span></article>
+        <article class="card mini-card"><div><span>Apelações pendentes</span><strong>${formatNumber(stats.pendingAppeals)}</strong></div><span class="mini-symbol">${icon("alert")}</span></article>
+        <article class="card mini-card"><div><span>Denúncias pendentes</span><strong>${formatNumber(stats.pendingReports)}</strong></div><span class="mini-symbol">${icon("file")}</span></article>
         <article class="card mini-card"><div><span>Membros online</span><strong>${stats.onlineAvailable ? formatNumber(stats.online) : "—"}</strong></div><span class="mini-symbol">${icon("usersRound")}</span></article></div>`;
     document.querySelector("#page-content").innerHTML = `${pageHeading("dashboard", '<button class="button primary" data-go="members">' + icon("search") + "Pesquisar membro</button>")}${section}`;
   });
@@ -410,6 +416,12 @@ function activityRow(item) {
     role_permissions_change: "atualização de permissões", server_settings_change: "alteração nas configurações",
     ticket_open: "abertura de atendimento", ticket_close: "encerramento de atendimento",
     ticket_claim: "atribuição de atendimento", ticket_reopen: "reabertura de atendimento", ticket_note: "nota no atendimento",
+    appeal_submitted: "apelação enviada", appeal_decision: "decisão de apelação",
+    report_submitted: "denúncia enviada", report_decision: "decisão de denúncia",
+    timeout_expired: "timeout encerrado", timeout_removed_external: "timeout removido fora do painel",
+    stream_schedule_created: "sala agendada", stream_schedule_cancelled: "agendamento cancelado",
+    stream_schedule_live: "sala publicada", raid_lockdown_start: "contenção anti-raid ativada",
+    raid_lockdown_end: "contenção anti-raid encerrada",
   };
   const symbols = { ban: "ban", kick: "users", warn: "alert", timeout: "clock", untimeout: "check", ticket_open: "ticket", ticket_close: "ticket" };
   return `<div class="activity-row"><span class="activity-bullet">${icon(symbols[item.action] || "shield")}</span><div class="activity-copy"><strong>${escapeHtml(item.actor_tag)}</strong> · ${escapeHtml(labels[item.action] || item.action)}<p>${escapeHtml(item.target_tag)} · ${escapeHtml(item.reason)}</p></div><time class="activity-time">${timeAgo(item.created_at)}</time></div>`;
@@ -423,7 +435,9 @@ function renderStatistics() {
     const counts = [
       ["Membros", stats.members, "users"], ["Banimentos", stats.bans, "ban"],
       ["Advertências", stats.warnings, "alert"], ["Timeouts", stats.timeouts, "clock"],
-      ["Atendimentos abertos", stats.openTickets, "ticket"], ["Equipe online no cache", stats.onlineAvailable ? stats.online : "—", "usersRound"],
+      ["Atendimentos abertos", stats.openTickets, "ticket"], ["Apelações pendentes", stats.pendingAppeals, "alert"],
+      ["Denúncias pendentes", stats.pendingReports, "file"],
+      ["Equipe online no cache", stats.onlineAvailable ? stats.online : "—", "usersRound"],
     ];
     document.querySelector("#page-content").innerHTML = `${pageHeading("statistics")}${statsFreshness()}<div class="stats-grid">${counts.map(([label, value, glyph]) => `<article class="card stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon(glyph)}</span></div><strong class="stat-value">${formatNumber(value)}</strong><div class="stat-foot">Dados sincronizados com o Discord</div></article>`).join("")}</div><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Panorama da equipe</h2><p>Atividade diária registrada pelo painel e pelo bot</p></div></div><div class="chart-wrap">${renderChart(stats.daily)}</div></article><article class="card chart-card" style="margin-top:13px"><div class="card-heading"><div><h2>Crescimento da comunidade</h2><p>Variação líquida desde a sincronização do bot</p></div></div><div class="chart-wrap">${renderGrowthChart(stats.growth)}</div></article>`;
   });
@@ -555,6 +569,8 @@ function renderProfile(data) {
     <div class="profile-actions">${hasPermission("moderation.warn") ? `<button class="button" data-action="warn" data-target="${escapeHtml(member.id)}">${icon("alert")}Advertir</button>` : ""}${hasPermission("moderation.timeout") ? `<button class="button" data-action="${member.timedOutUntil ? "untimeout" : "timeout"}" data-target="${escapeHtml(member.id)}">${icon("clock")}${member.timedOutUntil ? "Remover timeout" : "Aplicar timeout"}</button>` : ""}${hasPermission("moderation.kick") ? `<button class="button danger" data-action="kick" data-target="${escapeHtml(member.id)}">${icon("users")}Expulsar</button>` : ""}${hasPermission("moderation.ban") ? `<button class="button danger" data-action="ban" data-target="${escapeHtml(member.id)}">${icon("ban")}Banir</button>` : ""}${hasPermission("members.notes") ? `<button class="button" id="add-note">${icon("note")}Observação interna</button>` : ""}</div></article>
     <article class="card content-card"><h2 class="section-title">Advertências ativas <span class="badge purple">${data.warnings.length}</span></h2>${data.warnings.length ? data.warnings.map((warning) => `<div class="log-line"><div><strong>#${warning.id} · ${escapeHtml(warning.actor_tag)}</strong><p>${escapeHtml(warning.reason)}</p><span class="subtle-copy">${formatDate(warning.created_at)}</span></div>${hasPermission("moderation.warn") ? `<button class="button small" data-unwarn="${warning.id}" data-target="${escapeHtml(member.id)}">Remover</button>` : ""}</div>`).join("") : '<p class="subtle-copy">Nenhuma advertência ativa.</p>'}
     <div class="profile-section"><h3>Histórico recente</h3>${data.actions.length ? data.actions.slice(0, 5).map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.action)} · ${escapeHtml(item.actor_tag)}</strong><p>${escapeHtml(item.reason)}</p></div><span class="activity-time">${timeAgo(item.created_at)}</span></div>`).join("") : '<p class="subtle-copy">Nenhuma ação registrada.</p>'}</div>
+    ${data.actions.some((item) => item.evidence_url) ? `<div class="profile-section"><h3>Evidências</h3>${data.actions.filter((item) => item.evidence_url).map((item) => `<div class="log-line"><div><strong>Caso #${item.id} · ${escapeHtml(item.action)}</strong><p><a href="${escapeHtml(item.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência ${icon("arrow")}</a></p></div></div>`).join("")}</div>` : ""}
+    <div class="profile-section"><h3>Atividade no servidor</h3>${data.activity.length ? data.activity.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.action)} · ${escapeHtml(item.actor_tag)}</strong><p>${escapeHtml(item.reason)}</p></div><span class="activity-time">${timeAgo(item.created_at)}</span></div>`).join("") : '<p class="subtle-copy">Sem eventos recentes para este membro.</p>'}</div>
     ${hasPermission("members.notes") ? `<div class="profile-section"><h3>Observações internas · ${data.notes.length}</h3>${data.notes.length ? data.notes.map((note) => `<div class="log-line"><div><strong>${escapeHtml(note.actor_tag)}</strong><p>${escapeHtml(note.note)}</p><span class="subtle-copy">${formatDate(note.created_at)}</span></div></div>`).join("") : '<p class="subtle-copy">Sem observações.</p>'}</div>` : ""}</article></div>`;
   holder.querySelectorAll("[data-action]").forEach((button) => button.addEventListener("click", () => openModerationModal(button.dataset.action, button.dataset.target)));
   holder.querySelectorAll("[data-unwarn]").forEach((button) => button.addEventListener("click", () => openUnwarnModal(button.dataset.target, button.dataset.unwarn)));
@@ -563,7 +579,7 @@ function renderProfile(data) {
 
 function renderLogs(mode = "all") {
   const heading = pageHeading(state.page);
-  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option>`;
+  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="report_submitted">Denúncia enviada</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
   const unban = mode === "punishments" && hasPermission("moderation.ban") ? `<button class="button" id="unban-button">${icon("check")}Desbanir por ID</button>` : "";
   document.querySelector("#page-content").innerHTML = `${pageHeading(state.page, unban)}<form class="toolbar" id="log-filters"><select class="select" name="action" aria-label="Tipo de ação">${options}</select><input class="input" name="actor" placeholder="ID do responsável"><input class="input" name="target" placeholder="ID do membro"><input class="input" type="date" name="from" aria-label="Data inicial"><input class="input" type="date" name="to" aria-label="Data final"><button class="button primary" type="submit">${icon("search")}Filtrar</button></form><div class="table-wrap" id="log-results"><div class="loading-lines"><span></span><span></span><span></span></div></div>`;
   const form = document.querySelector("#log-filters");
@@ -742,14 +758,92 @@ async function renderTickets() {
   const switcher = `<div class="toolbar"><button class="button ${state.ticketStatus === "open" ? "primary" : ""}" data-ticket-status="open">Abertos</button><button class="button ${state.ticketStatus === "closed" ? "primary" : ""}" data-ticket-status="closed">Encerrados</button><span class="subtle-copy">${data.tickets.length} atendimentos</span></div>`;
   const rows = data.tickets.map((ticket) => {
     const channelUrl = ticket.channel_id ? `https://discord.com/channels/${state.guild.id}/${ticket.channel_id}` : "";
-    return `<tr><td><span class="badge purple">#${ticket.id}</span></td><td><strong>${escapeHtml(ticket.subject)}</strong><span class="subtle-copy"><br>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</span></td><td>${ticket.assignee_tag ? escapeHtml(ticket.assignee_tag) : '<span class="badge amber">Não atribuído</span>'}</td><td>${formatDate(ticket.created_at)}</td><td>${elapsedTime(ticket.created_at, ticket.closed_at)}</td><td>${formatDate(ticket.updated_at)}</td><td><div class="toolbar">${channelUrl ? `<a class="button small" href="${escapeHtml(channelUrl)}" target="_blank" rel="noopener noreferrer">Abrir canal ${icon("arrow")}</a>` : ""}<button class="button small" data-ticket-op="transcript" data-id="${ticket.id}">Histórico</button>${ticket.status === "open" ? `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>` : `<button class="button small" data-ticket-op="reopen" data-id="${ticket.id}">Reabrir</button>`}<button class="icon-button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button></div></td></tr>`;
+    return `<tr><td><span class="badge purple">#${ticket.id}</span></td><td><strong>${escapeHtml(ticket.subject)}</strong><span class="subtle-copy"><br>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</span></td><td>${ticket.assignee_tag ? escapeHtml(ticket.assignee_tag) : '<span class="badge amber">Não atribuído</span>'}</td><td>${formatDate(ticket.created_at)}</td><td>${ticket.first_response_at ? elapsedTime(ticket.created_at, ticket.first_response_at) : '<span class="badge amber">Aguardando</span>'}</td><td>${elapsedTime(ticket.created_at, ticket.closed_at)}</td><td>${formatDate(ticket.updated_at)}</td><td><div class="toolbar">${channelUrl ? `<a class="button small" href="${escapeHtml(channelUrl)}" target="_blank" rel="noopener noreferrer">Abrir canal ${icon("arrow")}</a>` : ""}<button class="button small" data-ticket-op="transcript" data-id="${ticket.id}">Histórico</button>${ticket.status === "open" ? `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>` : `<button class="button small" data-ticket-op="reopen" data-id="${ticket.id}">Reabrir</button>`}<button class="icon-button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button></div></td></tr>`;
   }).join("");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}<div class="card content-card"><div class="card-heading"><div><h2>Fila de atendimento</h2><p>O comando /ticket-open cria um canal privado no Discord. A equipe pode assumir, consultar o histórico e gerenciar o ticket por aqui.</p></div></div>${switcher}<div class="table-wrap">${rows ? `<table><thead><tr><th>ID</th><th>Solicitante</th><th>Responsável</th><th>Aberto em</th><th>Duração</th><th>Atualizado</th><th>Ações</th></tr></thead><tbody>${rows}</tbody></table>` : emptyState("Fila vazia", state.ticketStatus === "open" ? "Não há atendimentos abertos no momento." : "Nenhum atendimento encerrado encontrado.", "ticket")}</div></div>`;
+  const metrics = data.metrics || {};
+  const metricCards = `<div class="stats-grid ticket-metrics"><article class="card stat-card"><div class="stat-top"><span>Aguardando resposta</span>${icon("clock")}</div><strong class="stat-value">${formatNumber(metrics.awaiting_staff || 0)}</strong><div class="stat-foot">Tickets com mensagem pendente da equipe</div></article><article class="card stat-card"><div class="stat-top"><span>Primeira resposta média</span>${icon("ticket")}</div><strong class="stat-value">${metrics.average_first_response_minutes === null ? "—" : `${formatNumber(metrics.average_first_response_minutes)} min`}</strong><div class="stat-foot">Desde a abertura dos tickets com resposta registrada</div></article></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}${metricCards}<div class="card content-card"><div class="card-heading"><div><h2>Fila de atendimento</h2><p>O comando /ticket-open cria um canal privado no Discord. A equipe pode assumir, consultar o histórico e gerenciar o ticket por aqui.</p></div></div>${switcher}<div class="table-wrap">${rows ? `<table><thead><tr><th>ID</th><th>Solicitante</th><th>Responsável</th><th>Aberto em</th><th>Primeira resposta</th><th>Duração</th><th>Atualizado</th><th>Ações</th></tr></thead><tbody>${rows}</tbody></table>` : emptyState("Fila vazia", state.ticketStatus === "open" ? "Não há atendimentos abertos no momento." : "Nenhum atendimento encerrado encontrado.", "ticket")}</div></div>`;
   document.querySelectorAll("[data-ticket-status]").forEach((button) => button.addEventListener("click", () => {
     state.ticketStatus = button.dataset.ticketStatus;
     renderTickets();
   }));
   document.querySelectorAll("[data-ticket-op]").forEach((button) => button.addEventListener("click", () => ticketOperation(button.dataset.id, button.dataset.ticketOp)));
+}
+
+async function renderStaffActivity() {
+  const data = await api("/api/staff-activity");
+  const leaders = data.activity.map((item, index) => `<div class="log-line"><div class="staff-activity-person"><span class="badge purple">${index + 1}</span><strong>${escapeHtml(item.actor_tag)}</strong><span class="subtle-copy">${escapeHtml(item.actor_id)}</span></div><span class="badge">${formatNumber(item.actions)} ações</span></div>`).join("");
+  const overdue = data.overdue.map((ticket) => `<div class="log-line"><div><strong>Ticket #${ticket.id} · ${escapeHtml(ticket.subject)}</strong><p>${escapeHtml(ticket.requester_tag)}${ticket.assignee_tag ? ` · responsável ${escapeHtml(ticket.assignee_tag)}` : " · sem responsável"}</p></div><span class="activity-time">${timeAgo(ticket.waiting_since)}</span></div>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("activity", `<button class="button" data-go="tickets">${icon("ticket")}Abrir tickets</button>`)}
+    <div class="stats-grid"><article class="card stat-card"><div class="stat-top"><span>Ações da equipe</span>${icon("chart")}</div><strong class="stat-value">${formatNumber(data.totalActions)}</strong><div class="stat-foot">Últimos 30 dias, painel e bot</div></article>
+    <article class="card stat-card"><div class="stat-top"><span>Tickets aguardando</span>${icon("clock")}</div><strong class="stat-value">${formatNumber(data.awaitingStaff)}</strong><div class="stat-foot">Aguardando uma resposta da equipe</div></article>
+    <article class="card stat-card"><div class="stat-top"><span>Primeira resposta</span>${icon("ticket")}</div><strong class="stat-value">${data.averageFirstResponseMinutes === null ? "—" : `${formatNumber(data.averageFirstResponseMinutes)} min`}</strong><div class="stat-foot">Média dos últimos 30 dias</div></article></div>
+    <div class="two-column staff-activity-panels"><article class="card content-card"><h2 class="section-title">Atividade por staff</h2><p class="section-caption">Ações de moderação e eventos registrados nos últimos 30 dias.</p>${leaders || emptyState("Sem ações recentes", "A atividade registrada aparecerá aqui.", "chart")}</article>
+    <article class="card content-card"><h2 class="section-title">Fila que precisa de atenção</h2><p class="section-caption">Tickets sem resposta, ou com nova mensagem do membro, aguardando há pelo menos 30 minutos.</p>${overdue || emptyState("Fila em dia", "Nenhum atendimento está aguardando há mais de 30 minutos.", "check")}</article></div>`;
+}
+
+async function renderAppeals() {
+  const status = state.appealStatus || "pending";
+  const { appeals } = await api(`/api/appeals?status=${status}`);
+  const tabs = [["pending", "Pendentes"], ["accepted", "Aceitas"], ["rejected", "Recusadas"]];
+  const rows = appeals.map((appeal) => `<article class="card appeal-card">
+    <div class="appeal-card-head"><div><span class="badge purple">Apelação #${appeal.id}</span><span class="badge">Caso #${appeal.action_id} · ${escapeHtml(appeal.action)}</span></div><time>${formatDate(appeal.created_at)}</time></div>
+    <div class="appeal-member"><strong>${escapeHtml(appeal.member_tag)}</strong><span>${escapeHtml(appeal.member_id)}</span></div>
+    <div class="appeal-case"><strong>Motivo original</strong><p>${escapeHtml(appeal.case_reason)}</p>${appeal.evidence_url ? `<a href="${escapeHtml(appeal.evidence_url)}" target="_blank" rel="noopener noreferrer">Ver evidência ${icon("arrow")}</a>` : ""}</div>
+    <div class="appeal-statement"><strong>Contestação do membro</strong><p>${escapeHtml(appeal.statement)}</p></div>
+    ${appeal.status === "pending" ? `<div class="appeal-actions"><button class="button primary" data-appeal-decision="accepted" data-appeal-id="${appeal.id}">Aceitar</button><button class="button danger" data-appeal-decision="rejected" data-appeal-id="${appeal.id}">Recusar</button></div>` : `<div class="appeal-decision"><strong>Decisão · ${appeal.status === "accepted" ? "Aceita" : "Recusada"} por ${escapeHtml(appeal.reviewer_tag || "staff")}</strong><p>${escapeHtml(appeal.decision || "")}</p></div>`}
+  </article>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("appeals")}<div class="toolbar appeal-tabs">${tabs.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-appeal-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${appeals.length} apelações</span></div><div class="appeal-list">${rows || emptyState("Nenhuma apelação", "As contestações dos membros aparecerão aqui.", "alert")}</div>`;
+  document.querySelectorAll("[data-appeal-status]").forEach((button) => button.addEventListener("click", () => {
+    state.appealStatus = button.dataset.appealStatus;
+    renderAppeals();
+  }));
+  document.querySelectorAll("[data-appeal-decision]").forEach((button) => button.addEventListener("click", async () => {
+    const accepted = button.dataset.appealDecision === "accepted";
+    const decision = await promptModal(accepted ? "Aceitar apelação" : "Recusar apelação",
+      "Explique a decisão. Aceitar registra a revisão, mas não remove automaticamente a punição no Discord.", [], "Justificativa");
+    if (!decision) return;
+    try {
+      await api(`/api/appeals/${button.dataset.appealId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: button.dataset.appealDecision, decision }),
+      });
+      toast("Decisão registrada e membro notificado.");
+      renderAppeals();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+}
+
+async function renderReports() {
+  const status = state.reportStatus || "pending";
+  const { reports } = await api(`/api/reports?status=${status}`);
+  const tabs = [["pending", "Pendentes"], ["resolved", "Resolvidas"], ["dismissed", "Arquivadas"]];
+  const cards = reports.map((report) => `<article class="card appeal-card">
+    <div class="appeal-card-head"><div><span class="badge purple">Denúncia #${report.id}</span><span class="badge">${report.target_tag ? `Sobre ${escapeHtml(report.target_tag)}` : "Sem membro informado"}</span></div><time>${formatDate(report.created_at)}</time></div>
+    <div class="appeal-member"><strong>${escapeHtml(report.reporter_tag)}</strong><span>Enviada por · ${escapeHtml(report.reporter_id)}</span></div>
+    <div class="appeal-statement"><strong>Relato</strong><p>${escapeHtml(report.description)}</p></div>
+    ${report.evidence_url ? `<a href="${escapeHtml(report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência ${icon("arrow")}</a>` : ""}
+    ${report.status === "pending" ? `<div class="appeal-actions"><button class="button primary" data-report-decision="resolved" data-report-id="${report.id}">Marcar analisada</button><button class="button danger" data-report-decision="dismissed" data-report-id="${report.id}">Arquivar</button></div>` : `<div class="appeal-decision"><strong>${report.status === "resolved" ? "Analisada" : "Arquivada"} por ${escapeHtml(report.reviewer_tag || "staff")}</strong><p>${escapeHtml(report.decision || "")}</p></div>`}
+  </article>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("reports")}<div class="toolbar appeal-tabs">${tabs.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-report-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${reports.length} denúncias</span></div><div class="appeal-list">${cards || emptyState("Nenhuma denúncia", "Os relatos enviados pela comunidade aparecerão aqui.", "file")}</div>`;
+  document.querySelectorAll("[data-report-status]").forEach((button) => button.addEventListener("click", () => {
+    state.reportStatus = button.dataset.reportStatus;
+    renderReports();
+  }));
+  document.querySelectorAll("[data-report-decision]").forEach((button) => button.addEventListener("click", async () => {
+    const statusValue = button.dataset.reportDecision;
+    const decision = await promptModal(statusValue === "resolved" ? "Registrar análise" : "Arquivar denúncia",
+      "Escreva uma resposta que será enviada ao autor por mensagem direta.", [], "Resposta ao autor");
+    if (!decision) return;
+    try {
+      await api(`/api/reports/${button.dataset.reportId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: statusValue, decision }),
+      });
+      toast("Análise registrada e autor notificado.");
+      renderReports();
+    } catch (error) { toast(error.message, "error"); }
+  }));
 }
 
 async function ticketOperation(id, operation) {
@@ -794,6 +888,9 @@ async function renderAdminOverview() {
   const cards = [
     ["Membros", summary.members, "users", "Total informado pelo Discord"],
     ["Tickets abertos", summary.openTickets, "ticket", "Atendimentos em andamento"],
+    ["Apelações pendentes", summary.pendingAppeals, "alert", "Aguardando decisão da staff"],
+    ["Denúncias pendentes", summary.pendingReports, "file", "Relatos aguardando análise"],
+    ["Salas agendadas", summary.upcomingStreamSchedules, "monitor", "Prontas para publicação no horário"],
     ["Registros de auditoria", summary.auditEntries, "history", "Histórico persistente"],
     ["Canais do servidor", summary.channels, "server", "Canais visíveis ao bot"],
   ];
@@ -802,6 +899,9 @@ async function renderAdminOverview() {
     ["Despedida", summary.farewellConfigured],
     ["Cargo automático", summary.autoRoleConfigured],
     ["Anti-spam", summary.antiSpamEnabled],
+    ["Mensagens repetidas", summary.antiRepeatEnabled],
+    ["Excesso de menções", summary.mentionFloodEnabled],
+    ["Alerta anti-raid", summary.raidEnabled],
     ["Honeypot", summary.honeypotConfigured],
     ["Logs de entrada/saída", summary.joinLeaveLogsEnabled],
   ];
@@ -898,6 +998,7 @@ async function renderAutomation() {
   ]);
   const saved = settings.settings;
   const channelOptions = (selected) => selectOptions(channels.textChannels, selected || "", "Selecione um canal", "Canal atual");
+  const automodExemptRoles = new Set((saved.automod_exempt_role_ids || "").split(",").filter(Boolean));
   const scheduledRows = announcementData.announcements.map((item) => {
     const status = {
       pending: ["Pendente", "amber"],
@@ -938,6 +1039,31 @@ async function renderAutomation() {
             <div class="field"><label for="anti-spam-window">Em segundos</label><input class="input" type="number" id="anti-spam-window" name="antiSpamWindowSeconds" min="2" max="60" value="${escapeHtml(saved.anti_spam_window_seconds || "5")}" required></div>
             <div class="field"><label for="anti-spam-timeout">Timeout (minutos)</label><input class="input" type="number" id="anti-spam-timeout" name="antiSpamTimeoutMinutes" min="1" max="40320" value="${escapeHtml(saved.anti_spam_timeout_minutes || "5")}" required></div>
           </div>
+          <div class="automation-separator"></div>
+          <label class="toggle-row"><input type="checkbox" name="antiRepeatEnabled" ${saved.anti_repeat_enabled === "true" ? "checked" : ""}><span class="toggle-switch"></span><span>Detectar mensagens repetidas</span></label>
+          <div class="automation-number-grid">
+            <div class="field"><label for="repeat-count">Repetições</label><input class="input" type="number" id="repeat-count" name="antiRepeatCount" min="2" max="20" value="${escapeHtml(saved.anti_repeat_count || "3")}" required></div>
+            <div class="field"><label for="repeat-window">Em segundos</label><input class="input" type="number" id="repeat-window" name="antiRepeatWindowSeconds" min="2" max="60" value="${escapeHtml(saved.anti_repeat_window_seconds || "10")}" required></div>
+            <div class="field"><label for="repeat-timeout">Timeout (minutos)</label><input class="input" type="number" id="repeat-timeout" name="antiRepeatTimeoutMinutes" min="1" max="40320" value="${escapeHtml(saved.anti_repeat_timeout_minutes || "5")}" required></div>
+          </div>
+          <div class="automation-separator"></div>
+          <label class="toggle-row"><input type="checkbox" name="mentionFloodEnabled" ${saved.mention_flood_enabled === "true" ? "checked" : ""}><span class="toggle-switch"></span><span>Aplicar timeout por excesso de menções</span></label>
+          <div class="automation-number-grid">
+            <div class="field"><label for="mention-flood-max">Menções no limite</label><input class="input" type="number" id="mention-flood-max" name="mentionFloodMax" min="2" max="20" value="${escapeHtml(saved.mention_flood_max || "5")}" required></div>
+            <div class="field"><label for="mention-timeout">Timeout (minutos)</label><input class="input" type="number" id="mention-timeout" name="mentionFloodTimeoutMinutes" min="1" max="40320" value="${escapeHtml(saved.mention_flood_timeout_minutes || "10")}" required></div>
+          </div>
+          <div class="automation-separator"></div>
+          <label class="toggle-row"><input type="checkbox" name="raidEnabled" ${saved.raid_enabled === "true" ? "checked" : ""}><span class="toggle-switch"></span><span>Alertar sobre entradas em massa</span></label>
+          <label class="toggle-row"><input type="checkbox" name="raidLockdownEnabled" ${saved.raid_lockdown_enabled === "true" ? "checked" : ""} ${options.canManageGuild ? "" : "disabled"}><span class="toggle-switch"></span><span>Elevar verificação do servidor por 10 minutos durante um alerta</span></label>
+          <div class="automation-number-grid">
+            <div class="field"><label for="raid-threshold">Entradas</label><input class="input" type="number" id="raid-threshold" name="raidJoinThreshold" min="3" max="100" value="${escapeHtml(saved.raid_join_threshold || "8")}" required></div>
+            <div class="field"><label for="raid-window">Em segundos</label><input class="input" type="number" id="raid-window" name="raidWindowSeconds" min="5" max="120" value="${escapeHtml(saved.raid_window_seconds || "10")}" required></div>
+          </div>
+          <small>${options.canManageGuild ? "A contenção restaura automaticamente o nível de verificação anterior após 10 minutos." : "O bot precisa de Gerenciar Servidor para ativar a contenção; alertas continuam disponíveis."}</small>
+          <div class="automation-separator"></div>
+          <div class="field"><label for="ticket-alert-minutes">Aviso de ticket sem resposta (minutos)</label><input class="input" type="number" id="ticket-alert-minutes" name="ticketResponseAlertMinutes" min="5" max="1440" value="${escapeHtml(saved.ticket_response_alert_minutes || "30")}" required><small>O canal de logs recebe um aviso quando uma mensagem do membro aguardar este prazo.</small></div>
+          <div class="automation-separator"></div>
+          <div class="field"><label for="automod-exempt-roles">Cargos isentos da moderação automática</label><select class="select automod-role-select" id="automod-exempt-roles" name="automodExemptRoleIds" multiple size="5">${options.automodRoles.map((role) => `<option value="${escapeHtml(role.id)}" ${automodExemptRoles.has(role.id) ? "selected" : ""}>${escapeHtml(role.name)}</option>`).join("")}</select><small>Administradores e cargos staff autorizados também são sempre isentos. Use Ctrl ou Command para selecionar vários cargos.</small></div>
           <small>Membros com acesso staff e administradores são excluídos. O timeout e o responsável ficam no histórico de moderação.</small>
         </article>
         <article class="card content-card automation-card">
@@ -983,6 +1109,19 @@ async function renderAutomation() {
         antiSpamMaxMessages: Number(form.get("antiSpamMaxMessages")),
         antiSpamWindowSeconds: Number(form.get("antiSpamWindowSeconds")),
         antiSpamTimeoutMinutes: Number(form.get("antiSpamTimeoutMinutes")),
+        antiRepeatEnabled: form.get("antiRepeatEnabled") === "on",
+        antiRepeatCount: Number(form.get("antiRepeatCount")),
+        antiRepeatWindowSeconds: Number(form.get("antiRepeatWindowSeconds")),
+        antiRepeatTimeoutMinutes: Number(form.get("antiRepeatTimeoutMinutes")),
+        mentionFloodEnabled: form.get("mentionFloodEnabled") === "on",
+        mentionFloodMax: Number(form.get("mentionFloodMax")),
+        mentionFloodTimeoutMinutes: Number(form.get("mentionFloodTimeoutMinutes")),
+        raidEnabled: form.get("raidEnabled") === "on",
+        raidJoinThreshold: Number(form.get("raidJoinThreshold")),
+        raidWindowSeconds: Number(form.get("raidWindowSeconds")),
+        raidLockdownEnabled: options.canManageGuild && form.get("raidLockdownEnabled") === "on",
+        ticketResponseAlertMinutes: Number(form.get("ticketResponseAlertMinutes")),
+        automodExemptRoleIds: form.getAll("automodExemptRoleIds"),
         honeypotEnabled: form.get("honeypotEnabled") === "on",
         honeypotChannelId: form.get("honeypotChannelId"),
         honeypotMessage: form.get("honeypotMessage"),
@@ -1048,7 +1187,7 @@ async function renderSettings() {
 
 async function renderIntegration() {
   const status = await api("/api/status");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("integration")}<div class="two-column"><article class="card content-card"><div class="card-heading"><div><h2>Conexão do bot</h2><p>O bot e o painel compartilham banco e serviço de auditoria.</p></div><span class="badge ${status.botConnected ? "green" : "amber"}"><span class="status-dot ${status.botConnected ? "" : "offline"}"></span>${status.botConnected ? "Conectado" : "Desconectado"}</span></div><div class="profile-section" style="margin-top:15px"><h3>Capacidades</h3><div class="role-permissions">${["OAuth2 identify", "Verificação de cargos em cada requisição", "SQLite persistente", "Comandos slash", "Ações auditadas", "Notificações de moderação"].map((item) => `<span class="badge purple">${icon("check")}${escapeHtml(item)}</span>`).join("")}</div></div><div class="profile-section"><h3>Comandos disponíveis</h3><p class="subtle-copy">/ban · /unban · /kick · /timeout · /untimeout · /warn · /warnings · /history · /case · /modlogs · /userinfo · /staff · /ticket-open · /ticket-close · /ticket-add</p></div></article><article class="card content-card"><h2 class="section-title">Configuração segura</h2><p class="subtle-copy">Credenciais são lidas somente pelo servidor através de variáveis de ambiente e nunca são enviadas ao navegador.</p><div class="log-line"><strong>Client ID e Secret OAuth2</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Token do bot</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Chave de API interna</strong><span class="badge green">Obrigatória</span></div><div class="log-line"><strong>Segredo de sessão</strong><span class="badge green">HTTP-only · SameSite</span></div></article></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("integration")}<div class="two-column"><article class="card content-card"><div class="card-heading"><div><h2>Conexão do bot</h2><p>O bot e o painel compartilham banco e serviço de auditoria.</p></div><span class="badge ${status.botConnected ? "green" : "amber"}"><span class="status-dot ${status.botConnected ? "" : "offline"}"></span>${status.botConnected ? "Conectado" : "Desconectado"}</span></div><div class="profile-section" style="margin-top:15px"><h3>Capacidades</h3><div class="role-permissions">${["OAuth2 identify", "Verificação de cargos em cada requisição", "SQLite persistente", "Comandos slash", "Ações auditadas", "AutoMod e anti-raid", "Apelações e denúncias", "Salas agendadas", "Alertas operacionais"].map((item) => `<span class="badge purple">${icon("check")}${escapeHtml(item)}</span>`).join("")}</div></div><div class="profile-section"><h3>Comandos disponíveis</h3><p class="subtle-copy">/ban · /unban · /kick · /timeout · /untimeout · /warn · /warnings · /history · /case · /modlogs · /userinfo · /staff · /appeal · /report · /ticket-open · /ticket-close · /ticket-add</p></div></article><article class="card content-card"><h2 class="section-title">Configuração segura</h2><p class="subtle-copy">Credenciais são lidas somente pelo servidor através de variáveis de ambiente e nunca são enviadas ao navegador.</p><div class="log-line"><strong>Client ID e Secret OAuth2</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Token do bot</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Chave de API interna</strong><span class="badge green">Obrigatória</span></div><div class="log-line"><strong>Segredo de sessão</strong><span class="badge green">HTTP-only · SameSite</span></div></article></div>`;
 }
 
 async function renderServer() {
@@ -1071,10 +1210,13 @@ async function renderPage() {
     if (page === "dashboard") await renderDashboard();
     else if (page === "statistics") await renderStatistics();
     else if (page === "members") await renderMembers(state.memberSearch);
-    else if (["punishments", "warnings", "history", "logs", "activity"].includes(page)) renderLogs(page);
+    else if (["punishments", "warnings", "history", "logs"].includes(page)) renderLogs(page);
+    else if (page === "activity") await renderStaffActivity();
     else if (page === "staff") await renderStaff();
     else if (page === "roles") await renderRoles();
     else if (page === "tickets") await renderTickets();
+    else if (page === "appeals") await renderAppeals();
+    else if (page === "reports") await renderReports();
     else if (page === "admin") await renderAdminOverview();
     else if (page === "channels") await renderChannels();
     else if (page === "automation") await renderAutomation();
@@ -1398,6 +1540,16 @@ async function renderStreams() {
   }
   const activeParticipants = data.rooms.reduce((total, room) => total + room.participant_count, 0);
   const liveRooms = data.rooms.filter((room) => room.broadcaster_id).length;
+  const schedules = (data.schedules || []).map((schedule) => `<div class="stream-schedule-row">
+    <div><strong>${escapeHtml(schedule.name)}</strong><span>${formatDate(schedule.starts_at)} · ${escapeHtml(schedule.created_tag)}</span></div>
+    <span class="badge ${schedule.status === "live" ? "green" : "purple"}">${schedule.status === "live" ? "Publicada" : "Agendada"}</span>
+    <div class="stream-schedule-actions">${schedule.room_id ? `<a class="button small" href="/comunicacao?join=${encodeURIComponent(schedule.room_id)}">Abrir sala ${icon("arrow")}</a>` : ""}${schedule.status === "pending" && (schedule.created_by === state.user.id || hasPermission("streams.settings")) ? `<button class="button small danger" data-cancel-stream-schedule="${schedule.id}">Cancelar</button>` : ""}</div>
+  </div>`).join("");
+  const minScheduleTime = new Date(Date.now() + 60_000);
+  const localScheduleTime = (date) => {
+    const adjusted = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+    return adjusted.toISOString().slice(0, 16);
+  };
   document.querySelector("#page-content").innerHTML = `
     ${pageHeading("streams", `<a class="button primary" href="/comunicacao">${icon("arrow")}Abrir comunicação</a>`)}
     <div class="stream-overview">
@@ -1405,6 +1557,11 @@ async function renderStreams() {
       <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("users")}</span><div><span>Participantes</span><strong>${activeParticipants}</strong></div></article>
       <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("video")}</span><div><span>Transmitindo agora</span><strong>${liveRooms}</strong></div></article>
     </div>
+    ${hasPermission("streams.create") ? `<article class="card stream-schedule-card">
+      <div class="stream-library-heading"><div><span class="eyebrow">Agenda</span><h2 class="section-title">Próximas salas</h2><p>Salas agendadas são publicadas automaticamente no horário escolhido.</p></div></div>
+      <form id="stream-schedule-form" class="stream-schedule-form"><label>Nome da sala<input class="input" name="name" minlength="2" maxlength="60" required placeholder="Ex.: Sala de comunidade"></label><label>Data e horário<input class="input" type="datetime-local" name="startsAt" min="${localScheduleTime(minScheduleTime)}" max="${localScheduleTime(new Date(Date.now() + 90 * 24 * 60 * 60 * 1000))}" required></label><button class="button primary" type="submit">${icon("clock")}Agendar</button></form>
+      <div class="stream-schedule-list">${schedules || '<p class="subtle-copy">Nenhuma sala agendada.</p>'}</div>
+    </article>` : ""}
     <section class="card stream-room-library">
       <div class="stream-library-heading">
         <div><span class="eyebrow">Comunidade</span><h2 class="section-title">Salas ao vivo</h2><p>Entre para conversar, ativar o microfone ou compartilhar sua tela.</p></div>
@@ -1423,6 +1580,28 @@ async function renderStreams() {
     </section>
   `;
   document.querySelector("#create-stream-room")?.addEventListener("click", () => showCreateStreamModal(data.settings));
+  document.querySelector("#stream-schedule-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const startsAt = new Date(form.get("startsAt"));
+    if (Number.isNaN(startsAt.getTime())) return toast("Informe uma data válida.", "error");
+    try {
+      await api("/api/streams/schedules", {
+        method: "POST",
+        body: JSON.stringify({ name: form.get("name"), startsAt: startsAt.toISOString() }),
+      });
+      toast("Sala adicionada à agenda.");
+      renderStreams();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelectorAll("[data-cancel-stream-schedule]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Cancelar este agendamento de sala?")) return;
+    try {
+      await api(`/api/streams/schedules/${button.dataset.cancelStreamSchedule}`, { method: "DELETE" });
+      toast("Agendamento cancelado.");
+      renderStreams();
+    } catch (error) { toast(error.message, "error"); }
+  }));
   document.querySelectorAll(".stream-open-room").forEach((button) => button.addEventListener("click", () => {
     const room = data.rooms.find((item) => item.id === button.dataset.roomId);
     if (button.dataset.private === "true") {
@@ -1608,12 +1787,12 @@ function closeModal() {
 function openModerationModal(action, targetId) {
   const labels = { ban: "Banir membro", kick: "Expulsar membro", timeout: "Aplicar timeout", untimeout: "Remover timeout", warn: "Advertir membro" };
   const isSevere = ["ban", "kick"].includes(action);
-  showModal(`<div class="modal-head"><div><h2>${labels[action] || action}</h2><p>${isSevere ? "Esta ação tem impacto imediato e deve ser confirmada. " : ""}Toda ação registra responsável, motivo e horário.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="moderation-form"><div class="field"><label for="mod-reason">${action === "warn" ? "Motivo da advertência" : "Motivo"}</label><textarea class="textarea" id="mod-reason" name="reason" maxlength="1000" required placeholder="Descreva o motivo de forma clara e objetiva."></textarea></div>${action === "timeout" ? '<div class="field" style="margin-top:14px"><label for="timeout-minutes">Duração em minutos (1–40.320)</label><input class="input" type="number" id="timeout-minutes" name="minutes" min="1" max="40320" value="60" required></div>' : ""}<div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button ${isSevere ? "danger" : "primary"}" type="submit">${isSevere ? "Confirmar ação" : "Aplicar"}</button></div></form>`);
+  showModal(`<div class="modal-head"><div><h2>${labels[action] || action}</h2><p>${isSevere ? "Esta ação tem impacto imediato e deve ser confirmada. " : ""}Toda ação registra responsável, motivo e horário.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="moderation-form"><div class="field"><label for="mod-reason">${action === "warn" ? "Motivo da advertência" : "Motivo"}</label><textarea class="textarea" id="mod-reason" name="reason" maxlength="1000" required placeholder="Descreva o motivo de forma clara e objetiva."></textarea></div><div class="field" style="margin-top:14px"><label for="mod-evidence">Link de evidência (opcional)</label><input class="input" type="url" id="mod-evidence" name="evidenceUrl" maxlength="500" placeholder="https://..."></div>${action === "timeout" ? '<div class="field" style="margin-top:14px"><label for="timeout-minutes">Duração em minutos (1–40.320)</label><input class="input" type="number" id="timeout-minutes" name="minutes" min="1" max="40320" value="60" required></div>' : ""}<div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button ${isSevere ? "danger" : "primary"}" type="submit">${isSevere ? "Confirmar ação" : "Aplicar"}</button></div></form>`);
   document.querySelector("#moderation-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     if (isSevere && !window.confirm(`${labels[action]}? Esta operação não poderá ser desfeita automaticamente.`)) return;
-    const body = { action, targetId, reason: form.get("reason") };
+    const body = { action, targetId, reason: form.get("reason"), evidenceUrl: form.get("evidenceUrl") };
     if (action === "timeout") body.durationMs = Number(form.get("minutes")) * 60_000;
     try {
       await api("/api/moderation", { method: "POST", body: JSON.stringify(body) });
@@ -1677,10 +1856,10 @@ function openNoteModal(memberId) {
   });
 }
 
-function promptModal(title, description, notes = []) {
+function promptModal(title, description, notes = [], inputLabel = "Nova observação") {
   return new Promise((resolve) => {
     const history = notes.length ? `<div class="profile-section"><h3>Histórico de observações</h3>${notes.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.actor_tag)}</strong><p>${escapeHtml(item.note)}</p><span class="subtle-copy">${formatDate(item.created_at)}</span></div></div>`).join("")}</div>` : '<p class="subtle-copy">Ainda não há observações registradas.</p>';
-    showModal(`<div class="modal-head"><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(description)}</p></div><button class="icon-button" data-cancel>${icon("close")}</button></div>${history}<form id="prompt-form"><div class="field"><label for="ticket-note">Nova observação</label><textarea class="textarea" id="ticket-note" name="value" maxlength="2000" required></textarea></div><div class="modal-foot"><button class="button" type="button" data-cancel>Cancelar</button><button class="button primary" type="submit">Salvar</button></div></form>`);
+    showModal(`<div class="modal-head"><div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(description)}</p></div><button class="icon-button" data-cancel>${icon("close")}</button></div>${history}<form id="prompt-form"><div class="field"><label for="ticket-note">${escapeHtml(inputLabel)}</label><textarea class="textarea" id="ticket-note" name="value" maxlength="2000" required></textarea></div><div class="modal-foot"><button class="button" type="button" data-cancel>Cancelar</button><button class="button primary" type="submit">Salvar</button></div></form>`);
     document.querySelectorAll("[data-cancel]").forEach((button) => button.addEventListener("click", () => { closeModal(); resolve(""); }));
     document.querySelector("#prompt-form").addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1748,8 +1927,11 @@ async function start() {
         refreshStatsPage(true);
       }
       if (state.page === "tickets") renderTickets();
+      if (state.page === "appeals" && update.type === "appeal") renderAppeals();
+      if (state.page === "reports" && update.type === "report") renderReports();
       if (state.page === "automation" && update.type === "announcements") renderAutomation();
-      if (["punishments", "history", "logs", "activity"].includes(state.page)) renderLogs(state.page);
+      if (["punishments", "history", "logs"].includes(state.page)) renderLogs(state.page);
+      if (state.page === "activity" && ["ticket", "moderation", "member", "appeal", "report"].includes(update.type)) renderStaffActivity();
       if (state.page === "warnings") renderLogs("warnings");
       if (state.page === "staff" && update.type === "member") renderStaff();
       if (state.page === "roles" && update.type === "roles") renderRoles();
@@ -1759,7 +1941,7 @@ async function start() {
         if (state.page === "automation") renderAutomation();
         if (state.page === "server") renderServer();
       }
-      if (state.page === "admin" && ["settings", "ticket", "roles", "moderation", "member"].includes(update.type)) {
+      if (state.page === "admin" && ["settings", "ticket", "roles", "moderation", "member", "report"].includes(update.type)) {
         renderAdminOverview();
       }
       if (state.page === "channels" && update.type === "ticket") renderChannels();

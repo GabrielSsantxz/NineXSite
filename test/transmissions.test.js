@@ -1,7 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Database = require("better-sqlite3");
-const { publicRoomList, normalizeGuestName, canJoinStreamRoom } = require("../src/transmissions");
+const {
+  publicRoomList,
+  normalizeGuestName,
+  canJoinStreamRoom,
+  claimDueStreamSchedules,
+} = require("../src/transmissions");
 
 test("guests can enter public rooms and private rooms only with the invite code", () => {
   const publicRoom = { is_private: 0, owner_id: "owner", code: "PUBLIC01" };
@@ -46,5 +51,33 @@ test("publicRoomList exposes only active public rooms from the requested guild",
     participant_count: 1,
   }]);
 
+  db.close();
+});
+
+test("agenda publica salas vencidas uma única vez e preserva o criador", () => {
+  const db = new Database(":memory:");
+  db.exec(`
+    CREATE TABLE stream_schedules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, name TEXT, starts_at TEXT,
+      created_by TEXT, created_tag TEXT, status TEXT DEFAULT 'pending', room_id TEXT, error TEXT
+    );
+    CREATE TABLE stream_rooms (
+      id TEXT PRIMARY KEY, guild_id TEXT, name TEXT, code TEXT UNIQUE, is_private INTEGER,
+      max_participants INTEGER, owner_id TEXT, owner_tag TEXT, status TEXT
+    );
+    CREATE TABLE stream_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id TEXT, room_id TEXT, actor_id TEXT,
+      actor_tag TEXT, target_id TEXT, action TEXT, details TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO stream_schedules (guild_id, name, starts_at, created_by, created_tag)
+      VALUES ('guild', 'Sala marcada', '2026-12-14T10:00:00.000Z', 'creator', 'creator#1');
+  `);
+
+  const activated = claimDueStreamSchedules(db, "guild", "2026-12-14T10:01:00.000Z");
+  assert.equal(activated.length, 1);
+  assert.equal(activated[0].name, "Sala marcada");
+  assert.equal(db.prepare("SELECT status FROM stream_schedules WHERE id = 1").get().status, "live");
+  assert.equal(db.prepare("SELECT owner_id FROM stream_rooms WHERE id = ?").get(activated[0].roomId).owner_id, "creator");
+  assert.deepEqual(claimDueStreamSchedules(db, "guild", "2026-12-14T10:02:00.000Z"), []);
   db.close();
 });

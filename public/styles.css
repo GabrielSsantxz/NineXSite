@@ -2504,3 +2504,63 @@ tbody tr:hover { background: #ffffff03; }
     .stream-admin-overview .stream-overview-card > div strong { font-size: 19px; }
     .stream-invite-link { grid-template-columns: 1fr; }
     .stream-invite-link .button { justify-content: center; }
+/* Appeals and case review */
+.appeal-shell { width: min(940px, calc(100% - 32px)); margin: 0 auto; padding: 26px 0 56px; }
+.appeal-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 30px; color: var(--muted); font-size: 10px; letter-spacing: .16em; }
+.appeal-brand img { width: 38px; height: 38px; border-radius: 12px; object-fit: cover; }
+.appeal-title { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 18px; }
+.appeal-title h1, .appeal-login h1 { margin: 7px 0; font: 600 clamp(24px, 4vw, 34px) var(--display); }
+.appeal-title p, .appeal-login p { max-width: 640px; color: var(--muted); line-height: 1.65; }
+.appeal-avatar { width: 54px; height: 54px; border: 1px solid var(--line); border-radius: 50%; }
+.appeal-login { max-width: 620px; margin: 10vh auto; padding: 28px; }
+.appeal-login .button { margin-top: 12px; }
+.appeal-submit { display: grid; gap: 15px; margin: 18px 0 30px; padding: 22px; }
+.appeal-submit h2, .appeal-case-list > h2 { margin: 0; font: 550 17px var(--display); }
+.appeal-submit .field { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
+.appeal-submit textarea { min-height: 110px; }
+.appeal-submit .button { justify-self: start; }
+.appeal-case-list { display: grid; gap: 12px; }
+.appeal-case-list > h2 { margin: 0 0 2px; }
+.appeal-case-card { display: grid; gap: 12px; padding: 18px; }
+.appeal-case-heading, .appeal-case-heading > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.appeal-case-heading > div { justify-content: flex-start; }
+.appeal-case-heading time, .appeal-card-head time { color: var(--muted); font-size: 11px; }
+.appeal-case-card > p, .appeal-statement p, .appeal-decision p, .appeal-status p { margin: 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+.appeal-case-card a, .appeal-case a { color: #c4a8ff; font-size: 12px; }
+.appeal-status { display: grid; gap: 7px; }
+.appeal-footer { display: flex; justify-content: space-between; gap: 12px; margin-top: 24px; color: var(--muted); font-size: 11px; }
+.appeal-footer a { color: #c4a8ff; }
+.appeal-error { margin: 0; color: #ff9aab; font-size: 12px; }
+.appeal-tabs { margin: 12px 0; }
+.appeal-tabs .subtle-copy { margin-left: auto; }
+.appeal-list { display: grid; gap: 12px; }
+.appeal-card { display: grid; gap: 14px; padding: 18px; }
+.appeal-card-head { display: flex; justify-content: space-between; gap: 12px; }
+.appeal-card-head > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.appeal-member, .appeal-case, .appeal-statement, .appeal-decision { display: grid; gap: 5px; }
+.appeal-member span { color: var(--muted); font-size: 11px; }
+.appeal-case > strong, .appeal-statement > strong, .appeal-decision > strong { font-size: 12px; }
+.appeal-case p { margin: 0; color: var(--muted); font-size: 12px; }
+.appeal-actions { display: flex; gap: 8px; }
+@media (max-width: 560px) {
+  .appeal-shell { width: min(100% - 22px, 940px); padding-top: 17px; }
+  .appeal-title { align-items: flex-start; }
+  .appeal-case-heading, .appeal-footer { align-items: flex-start; flex-direction: column; }
+  .appeal-tabs .subtle-copy { width: 100%; margin-left: 0; }
+}
+.stream-schedule-card { margin-bottom: 14px; padding: 18px; }
+.stream-schedule-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, .7fr) auto; align-items: end; gap: 10px; }
+.stream-schedule-form label { display: grid; gap: 6px; color: var(--muted); font-size: 11px; }
+.stream-schedule-list { display: grid; gap: 8px; margin-top: 16px; }
+.stream-schedule-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 11px; border: 1px solid var(--line); border-radius: 10px; background: #ffffff03; }
+.stream-schedule-row > div:first-child { display: grid; gap: 4px; min-width: 0; }
+.stream-schedule-row > div:first-child span { color: var(--muted); font-size: 11px; }
+.stream-schedule-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.ticket-metrics { margin-bottom: 13px; }
+.staff-activity-panels { margin-top: 13px; }
+.staff-activity-person { display: flex; align-items: center; gap: 9px; }
+@media (max-width: 760px) {
+  .stream-schedule-form { grid-template-columns: 1fr; }
+  .stream-schedule-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .stream-schedule-actions { grid-column: 1 / -1; }
+}

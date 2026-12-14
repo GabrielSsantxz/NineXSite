@@ -7,6 +7,10 @@ const {
   claimDueAnnouncements,
   deleteHoneypotHistory,
   detectMessageBurst,
+  detectRepeatedMessage,
+  detectMentionFlood,
+  detectRaid,
+  isAutomodExempt,
   formatMemberMessage,
   isSafeAutoRole,
   seedAutomationSettings,
@@ -55,6 +59,45 @@ test("detector antispam aciona no limite e descarta mensagens fora da janela", (
   assert.equal(detectMessageBurst(history, "guild:user", 2000, 5, 3), false);
   assert.equal(detectMessageBurst(history, "guild:user", 3000, 5, 3), true);
   assert.equal(detectMessageBurst(history, "guild:user", 10_000, 5, 3), false);
+});
+
+test("detecta repetição de conteúdo normalizado apenas dentro da janela", () => {
+  const history = new Map();
+  assert.equal(detectRepeatedMessage(history, "g:u", "spam  aqui", 1000, 10, 3), false);
+  assert.equal(detectRepeatedMessage(history, "g:u", "SPAM aqui", 2000, 10, 3), false);
+  assert.equal(detectRepeatedMessage(history, "g:u", "spam aqui", 3000, 10, 3), true);
+  assert.equal(detectRepeatedMessage(history, "g:u", "mensagem nova", 20_000, 10, 3), false);
+});
+
+test("detector de menções soma usuários, cargos e everyone", () => {
+  assert.equal(detectMentionFlood({
+    mentions: { users: new Map([["1", {}], ["2", {}]]), roles: new Map([["3", {}]]), everyone: true },
+  }, 4), true);
+  assert.equal(detectMentionFlood({
+    mentions: { users: new Map([["1", {}]]), roles: new Map(), everyone: false },
+  }, 2), false);
+});
+
+test("detector de raid considera somente entradas recentes por servidor", () => {
+  const joins = new Map();
+  assert.equal(detectRaid(joins, "guild-a", 1000, 5, 3), false);
+  assert.equal(detectRaid(joins, "guild-b", 2000, 5, 3), false);
+  assert.equal(detectRaid(joins, "guild-a", 3000, 5, 3), false);
+  assert.equal(detectRaid(joins, "guild-a", 4000, 5, 3), true);
+  assert.equal(detectRaid(joins, "guild-a", 10_000, 5, 3), false);
+});
+
+test("regras automod ignoram cargos configurados e administradores", () => {
+  const member = {
+    permissions: { has: () => false },
+    roles: { cache: new Collection([["support", { id: "support" }]]) },
+  };
+  assert.equal(isAutomodExempt(member, new Set(["support"])), true);
+  assert.equal(isAutomodExempt(member, new Set(["other"])), false);
+  assert.equal(isAutomodExempt({
+    ...member,
+    permissions: { has: () => true },
+  }, new Set()), true);
 });
 
 test("honeypot limpa mensagens dos últimos sete dias, preservando o aviso e as antigas", async () => {

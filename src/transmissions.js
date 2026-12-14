@@ -69,6 +69,44 @@ function roomParticipants(db, roomId) {
   `).all(roomId);
 }
 
+function claimDueStreamSchedules(db, guildId, now = new Date().toISOString(), limit = 10) {
+  const claim = db.transaction(() => {
+    const due = db.prepare(`
+      SELECT id, name, starts_at, created_by, created_tag
+      FROM stream_schedules
+      WHERE guild_id = ? AND status = 'pending' AND starts_at <= ?
+      ORDER BY starts_at, id LIMIT ?
+    `).all(guildId, now, limit);
+    const activate = db.prepare(`
+      UPDATE stream_schedules SET status = 'live', room_id = ?
+      WHERE id = ? AND guild_id = ? AND status = 'pending'
+    `);
+    const created = [];
+    for (const schedule of due) {
+      let code;
+      do {
+        const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        const bytes = crypto.randomBytes(8);
+        code = [...bytes].map((byte) => alphabet[byte % alphabet.length]).join("");
+      } while (db.prepare("SELECT 1 FROM stream_rooms WHERE code = ?").get(code));
+      const roomId = crypto.randomUUID();
+      if (activate.run(roomId, schedule.id, guildId).changes !== 1) continue;
+      db.prepare(`
+        INSERT INTO stream_rooms
+          (id, guild_id, name, code, is_private, max_participants, owner_id, owner_tag, status)
+        VALUES (?, ?, ?, ?, 0, 12, ?, ?, 'active')
+      `).run(roomId, guildId, schedule.name, code, schedule.created_by, schedule.created_tag);
+      db.prepare(`
+        INSERT INTO stream_events (guild_id, room_id, actor_id, actor_tag, action, details)
+        VALUES (?, ?, 'SYSTEM', 'NineX Scheduler', 'room_scheduled_live', ?)
+      `).run(guildId, roomId, `Agenda #${schedule.id} · ${schedule.name}`);
+      created.push({ ...schedule, roomId, code });
+    }
+    return created;
+  });
+  return claim();
+}
+
 module.exports = {
   streamSettings,
   makeCode,
@@ -78,4 +116,5 @@ module.exports = {
   roomList,
   publicRoomList,
   roomParticipants,
+  claimDueStreamSchedules,
 };

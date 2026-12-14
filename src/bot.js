@@ -5,20 +5,29 @@ const {
   PermissionFlagsBits,
 } = require("discord.js");
 const { configuredRoles, getActorAccess, roleDefinition } = require("./permissions");
-const { applyModeration } = require("./moderation");
+const { applyModeration, isTimeoutRemovalBeingRecorded } = require("./moderation");
 const { recordActivity } = require("./audit");
 const { addTicketParticipant, openTicket, updateTicketChannel } = require("./tickets");
 const {
   claimDueAnnouncements,
   deleteHoneypotHistory,
+  detectMentionFlood,
   detectMessageBurst,
+  detectRaid,
+  detectRepeatedMessage,
   formatMemberMessage,
+  isAutomodExempt,
   isSafeAutoRole,
   seedAutomationSettings,
 } = require("./automations");
+const { notifyStaff } = require("./notifications");
+const { claimDueStreamSchedules, streamSettings } = require("./transmissions");
 
-const reason = (command) => command.addStringOption((option) =>
-  option.setName("motivo").setDescription("Motivo registrado no histórico").setRequired(true).setMaxLength(1000));
+const reason = (command) => command
+  .addStringOption((option) =>
+    option.setName("motivo").setDescription("Motivo registrado no histórico").setRequired(true).setMaxLength(1000))
+  .addStringOption((option) =>
+    option.setName("evidencia").setDescription("URL opcional de evidência").setRequired(false).setMaxLength(500));
 const commands = [
   reason(new SlashCommandBuilder().setName("ban").setDescription("Bane um membro do servidor").addUserOption((option) =>
     option.setName("membro").setDescription("Membro a banir").setRequired(true))),
@@ -26,11 +35,13 @@ const commands = [
     option.setName("membro").setDescription("Membro a expulsar").setRequired(true))),
   new SlashCommandBuilder().setName("unban").setDescription("Desbane por ID").addStringOption((option) =>
     option.setName("usuario_id").setDescription("ID do usuário").setRequired(true))
-    .addStringOption((option) => option.setName("motivo").setDescription("Motivo").setRequired(true).setMaxLength(1000)),
+    .addStringOption((option) => option.setName("motivo").setDescription("Motivo").setRequired(true).setMaxLength(1000))
+    .addStringOption((option) => option.setName("evidencia").setDescription("URL opcional de evidência").setRequired(false).setMaxLength(500)),
   new SlashCommandBuilder().setName("timeout").setDescription("Aplica timeout em um membro")
     .addUserOption((option) => option.setName("membro").setDescription("Membro").setRequired(true))
     .addIntegerOption((option) => option.setName("minutos").setDescription("Duração (1–40320 min)").setRequired(true).setMinValue(1).setMaxValue(40320))
-    .addStringOption((option) => option.setName("motivo").setDescription("Motivo").setRequired(true).setMaxLength(1000)),
+    .addStringOption((option) => option.setName("motivo").setDescription("Motivo").setRequired(true).setMaxLength(1000))
+    .addStringOption((option) => option.setName("evidencia").setDescription("URL opcional de evidência").setRequired(false).setMaxLength(500)),
   reason(new SlashCommandBuilder().setName("untimeout").setDescription("Remove o timeout")
     .addUserOption((option) => option.setName("membro").setDescription("Membro").setRequired(true))),
   reason(new SlashCommandBuilder().setName("warn").setDescription("Registra uma advertência")
@@ -46,6 +57,8 @@ const commands = [
   new SlashCommandBuilder().setName("userinfo").setDescription("Exibe informações de um membro")
     .addUserOption((option) => option.setName("membro").setDescription("Membro").setRequired(true)),
   new SlashCommandBuilder().setName("staff").setDescription("Lista os cargos autorizados da equipe"),
+  new SlashCommandBuilder().setName("appeal").setDescription("Abre a página segura para contestar uma punição"),
+  new SlashCommandBuilder().setName("report").setDescription("Abre o formulário privado para denunciar um ocorrido"),
   new SlashCommandBuilder().setName("ticket-open").setDescription("Abre um pedido de atendimento")
     .addStringOption((option) => option.setName("assunto").setDescription("Resumo do atendimento").setRequired(true).setMaxLength(180)),
   new SlashCommandBuilder().setName("ticket-close").setDescription("Encerra um atendimento")
@@ -230,27 +243,152 @@ async function punishHoneypotMessage(message, events, db) {
   return result;
 }
 
-async function applyAntiSpam(message, db, events, messageTimes) {
-  if (getSetting(db, message.guild.id, "anti_spam_enabled") !== "true") return;
+async function applyMessageProtections(message, db, events, messageTimes, repeatedMessages, inFlight) {
+  const guildId = message.guild.id;
+  const key = `${guildId}:${message.author.id}`;
+  if (inFlight.has(key)) return;
   const member = message.member || await message.guild.members.fetch(message.author.id);
-  if (member.permissions.has(PermissionFlagsBits.Administrator)
-    || getActorAccess(member, db, message.guild.id).roleIds.length) return;
-  const limit = Number(getSetting(db, message.guild.id, "anti_spam_max_messages")) || 6;
-  const windowSeconds = Number(getSetting(db, message.guild.id, "anti_spam_window_seconds")) || 5;
-  const timeoutMinutes = Number(getSetting(db, message.guild.id, "anti_spam_timeout_minutes")) || 5;
-  if (!detectMessageBurst(messageTimes, `${message.guild.id}:${member.id}`, Date.now(), windowSeconds, limit)) return;
-  const actor = message.guild.members.me || await message.guild.members.fetchMe();
-  const result = await applyModeration({
-    guild: message.guild,
-    actor,
-    actorAccess: { rank: Number.MAX_SAFE_INTEGER, can: (permission) => permission === "moderation.timeout" },
-    action: "timeout",
-    targetId: member.id,
-    durationMs: timeoutMinutes * 60_000,
-    reason: `Anti-spam automático: ${limit} mensagens em ${windowSeconds} segundos.`,
+  const excludedRoles = new Set(getSetting(db, guildId, "automod_exempt_role_ids").split(",").filter(Boolean));
+  if (isAutomodExempt(member, excludedRoles)
+    || getActorAccess(member, db, guildId).roleIds.length) return;
+  const now = Date.now();
+  let reason;
+  let timeoutMinutes;
+  if (getSetting(db, guildId, "mention_flood_enabled") === "true"
+    && detectMentionFlood(message, Number(getSetting(db, guildId, "mention_flood_max")) || 5)) {
+    timeoutMinutes = Number(getSetting(db, guildId, "mention_flood_timeout_minutes")) || 10;
+    reason = `Anti-mention-flood automático: ${Number(getSetting(db, guildId, "mention_flood_max")) || 5} menções.`;
+  } else if (getSetting(db, guildId, "anti_repeat_enabled") === "true"
+    && detectRepeatedMessage(repeatedMessages, key, message.content, now,
+      Number(getSetting(db, guildId, "anti_repeat_window_seconds")) || 10,
+      Number(getSetting(db, guildId, "anti_repeat_count")) || 3)) {
+    timeoutMinutes = Number(getSetting(db, guildId, "anti_repeat_timeout_minutes")) || 5;
+    reason = `Anti-spam automático: mensagem repetida ${Number(getSetting(db, guildId, "anti_repeat_count")) || 3} vezes.`;
+  } else if (getSetting(db, guildId, "anti_spam_enabled") === "true") {
+    const limit = Number(getSetting(db, guildId, "anti_spam_max_messages")) || 6;
+    const windowSeconds = Number(getSetting(db, guildId, "anti_spam_window_seconds")) || 5;
+    if (!detectMessageBurst(messageTimes, key, now, windowSeconds, limit)) return;
+    timeoutMinutes = Number(getSetting(db, guildId, "anti_spam_timeout_minutes")) || 5;
+    reason = `Anti-spam automático: ${limit} mensagens em ${windowSeconds} segundos.`;
+  } else return;
+
+  inFlight.add(key);
+  try {
+    const actor = message.guild.members.me || await message.guild.members.fetchMe();
+    const result = await applyModeration({
+      guild: message.guild,
+      actor,
+      actorAccess: { rank: Number.MAX_SAFE_INTEGER, can: (permission) => permission === "moderation.timeout" },
+      action: "timeout",
+      targetId: member.id,
+      durationMs: timeoutMinutes * 60_000,
+      reason,
+    });
+    events.emit("update", { type: "moderation", action: "timeout", targetId: member.id });
+    return result;
+  } finally {
+    inFlight.delete(key);
+  }
+}
+
+async function trackTicketMessage(message, db, events) {
+  const ticket = db.prepare(`
+    SELECT id, requester_id, first_response_at FROM tickets
+    WHERE guild_id = ? AND channel_id = ? AND status = 'open'
+  `).get(message.guild.id, message.channel.id);
+  if (!ticket) return;
+  if (message.author.id === ticket.requester_id) {
+    db.prepare(`
+      UPDATE tickets SET last_member_message_at = datetime('now'), alert_sent_at = NULL,
+        updated_at = datetime('now') WHERE id = ?
+    `).run(ticket.id);
+  } else {
+    db.prepare(`
+      UPDATE tickets SET first_response_at = COALESCE(first_response_at, datetime('now')),
+        last_staff_message_at = datetime('now'), alert_sent_at = NULL,
+        updated_at = datetime('now') WHERE id = ?
+    `).run(ticket.id);
+  }
+  events.emit("update", { type: "ticket", id: ticket.id, operation: "message" });
+}
+
+async function processUnansweredTicketAlerts(guild, db) {
+  const minutes = Number(getSetting(db, guild.id, "ticket_response_alert_minutes")) || 30;
+  const overdue = db.prepare(`
+    SELECT id, subject, requester_tag FROM tickets
+    WHERE guild_id = ? AND status = 'open' AND alert_sent_at IS NULL
+      AND (first_response_at IS NULL
+        OR COALESCE(last_member_message_at, created_at) > COALESCE(last_staff_message_at, first_response_at, ''))
+      AND datetime(COALESCE(last_member_message_at, created_at)) <= datetime('now', ?)
+    ORDER BY created_at LIMIT 20
+  `).all(guild.id, `-${minutes} minutes`);
+  for (const ticket of overdue) {
+    if (!await notifyStaff(guild, db,
+      `Atendimento #${ticket.id} aguarda resposta há ${minutes}+ min · ${ticket.requester_tag} · ${ticket.subject}`)) continue;
+    db.prepare("UPDATE tickets SET alert_sent_at = datetime('now') WHERE id = ? AND alert_sent_at IS NULL")
+      .run(ticket.id);
+  }
+}
+
+async function restoreRaidLockdown(guild, db) {
+  const restoreAt = Number(getSetting(db, guild.id, "raid_restore_at"));
+  if (!restoreAt || restoreAt > Date.now()) return;
+  const level = Number(getSetting(db, guild.id, "raid_restore_level"));
+  if (Number.isInteger(level)) {
+    await guild.edit({ verificationLevel: level, reason: "Fim da contenção temporária NineX anti-raid" });
+  }
+  saveSettings(db, guild.id, [["raid_restore_at", ""], ["raid_restore_level", ""]]);
+  recordGatewayActivity({
+    guildId: guild.id,
+    actorId: "SYSTEM",
+    actorTag: "NineX Anti-Raid",
+    targetId: guild.id,
+    targetTag: guild.name,
+    action: "raid_lockdown_end",
+    reason: "O nível de verificação temporário foi restaurado.",
   });
-  events.emit("update", { type: "moderation", action: "timeout", targetId: member.id });
-  return result;
+}
+
+async function handleRaidJoin(member, db, events, joinTimes, alertedGuilds) {
+  const guildId = member.guild.id;
+  if (getSetting(db, guildId, "raid_enabled") !== "true") return;
+  const threshold = Number(getSetting(db, guildId, "raid_join_threshold")) || 8;
+  const windowSeconds = Number(getSetting(db, guildId, "raid_window_seconds")) || 10;
+  if (!detectRaid(joinTimes, guildId, Date.now(), windowSeconds, threshold)) return;
+  const previousAlert = alertedGuilds.get(guildId) || 0;
+  if (Date.now() - previousAlert < windowSeconds * 1000) return;
+  alertedGuilds.set(guildId, Date.now());
+  let containment = "Somente alerta";
+  if (getSetting(db, guildId, "raid_lockdown_enabled") === "true"
+    && member.guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)
+    && !Number(getSetting(db, guildId, "raid_restore_at"))) {
+    const previousLevel = Number(member.guild.verificationLevel) || 0;
+    if (previousLevel < 3) {
+      try {
+        await member.guild.edit({ verificationLevel: 3, reason: "Contenção temporária de entrada em massa NineX" });
+        saveSettings(db, guildId, [
+          ["raid_restore_level", String(previousLevel)],
+          ["raid_restore_at", String(Date.now() + 10 * 60_000)],
+        ]);
+        containment = "Verificação elevada por 10 minutos";
+        recordGatewayActivity({
+          guildId,
+          actorId: "SYSTEM",
+          actorTag: "NineX Anti-Raid",
+          targetId: guildId,
+          targetTag: member.guild.name,
+          action: "raid_lockdown_start",
+          reason: containment,
+        });
+      } catch (error) {
+        containment = "Falha ao elevar a verificação; revisar permissões do bot";
+        console.error("Não foi possível aplicar contenção temporária anti-raid:", error);
+      }
+    }
+  }
+  await notifyStaff(member.guild, db,
+    `Alerta anti-raid: ${threshold} entradas em ${windowSeconds}s. Contenção: ${containment}.`);
+  events.emit("update", { type: "raid", action: "detected" });
 }
 
 async function processScheduledAnnouncements(client, db, guild, events) {
@@ -290,8 +428,34 @@ async function processScheduledAnnouncements(client, db, guild, events) {
   }
 }
 
+async function processScheduledStreamRooms(db, guild, events) {
+  if (!streamSettings(db, guild.id).enabled) return;
+  const due = claimDueStreamSchedules(db, guild.id);
+  for (const schedule of due) {
+    recordGatewayActivity({
+      guildId: guild.id,
+      actorId: "SYSTEM",
+      actorTag: "NineX Scheduler",
+      targetId: schedule.roomId,
+      targetTag: schedule.name,
+      action: "stream_schedule_live",
+      reason: `Sala agendada #${schedule.id} publicada.`,
+    });
+    try {
+      await notifyStaff(guild, db, `A sala agendada "${schedule.name}" está disponível em /comunicacao.`);
+    } catch (error) {
+      console.error(`Falha ao notificar sobre a sala agendada #${schedule.id}:`, error);
+    }
+    events.emit("update", { type: "streams", action: "scheduled-live", roomId: schedule.roomId });
+  }
+}
+
 async function startBot(client, { events, db }) {
   const messageTimes = new Map();
+  const repeatedMessages = new Map();
+  const joinTimes = new Map();
+  const alertedGuilds = new Map();
+  const moderationInFlight = new Set();
   const honeypotInFlight = new Set();
   let noticeSync = Promise.resolve();
   let schedulerRunning = false;
@@ -306,8 +470,11 @@ async function startBot(client, { events, db }) {
     schedulerRunning = true;
     try {
       await processScheduledAnnouncements(client, db, guild, events);
+      await processScheduledStreamRooms(db, guild, events);
+      await processUnansweredTicketAlerts(guild, db);
+      await restoreRaidLockdown(guild, db);
     } catch (error) {
-      console.error("Falha ao processar anúncios agendados:", error);
+      console.error("Falha ao processar tarefas agendadas do bot:", error);
     } finally {
       schedulerRunning = false;
     }
@@ -331,6 +498,8 @@ async function startBot(client, { events, db }) {
       setInterval(() => { void runScheduler(guild); }, 30_000).unref();
       events.emit("update", { type: "bot", action: "ready" });
       events.emit("update", { type: "settings" });
+      await restoreRaidLockdown(guild, db).catch((error) =>
+        console.error("Falha ao restaurar contenção anti-raid pendente:", error));
       try {
         await guild.members.fetch({ withPresences: true });
         events.emit("update", { type: "presence", action: "sync" });
@@ -341,8 +510,18 @@ async function startBot(client, { events, db }) {
       console.error("Falha ao sincronizar comandos Discord:", error);
     }
   });
-  client.on("shardDisconnect", () => events.emit("update", { type: "bot", action: "disconnect" }));
-  client.on("shardResume", () => events.emit("update", { type: "bot", action: "resume" }));
+  client.on("shardDisconnect", () => {
+    events.emit("update", { type: "bot", action: "disconnect" });
+    const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
+    if (guild) void notifyStaff(guild, db, "Alerta: a conexão do bot com o Discord foi interrompida.")
+      .catch((error) => console.error("Falha ao notificar desconexão do bot:", error));
+  });
+  client.on("shardResume", () => {
+    events.emit("update", { type: "bot", action: "resume" });
+    const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
+    if (guild) void notifyStaff(guild, db, "A conexão do bot com o Discord foi restabelecida.")
+      .catch((error) => console.error("Falha ao notificar reconexão do bot:", error));
+  });
   client.on("presenceUpdate", (_before, presence) => {
     if (presence?.guild?.id === process.env.DISCORD_GUILD_ID) {
       events.emit("update", { type: "presence", action: "update" });
@@ -350,6 +529,8 @@ async function startBot(client, { events, db }) {
   });
 
   client.on("guildMemberAdd", (guildMember) => {
+    void handleRaidJoin(guildMember, db, events, joinTimes, alertedGuilds)
+      .catch((error) => console.error("Falha ao avaliar entrada em massa anti-raid:", error));
     recordGatewayActivity({ guildId: guildMember.guild.id, actorId: "SYSTEM", actorTag: "Discord",
       targetId: guildMember.id, targetTag: guildMember.user.tag, action: "member_join", reason: "Entrada no servidor" });
     events.emit("update", { type: "member", action: "join", memberId: guildMember.id });
@@ -371,6 +552,8 @@ async function startBot(client, { events, db }) {
   });
   client.on("messageCreate", (message) => {
     if (!message.guild || message.author.bot || message.guild.id !== process.env.DISCORD_GUILD_ID) return;
+    void trackTicketMessage(message, db, events)
+      .catch((error) => console.error("Falha ao atualizar atividade de ticket:", error));
     const honeypotEnabled = getSetting(db, message.guild.id, "honeypot_enabled") === "true";
     const honeypotChannelId = getSetting(db, message.guild.id, "honeypot_channel_id");
     if (honeypotEnabled && message.channel.id === honeypotChannelId) {
@@ -385,7 +568,7 @@ async function startBot(client, { events, db }) {
         .finally(() => honeypotInFlight.delete(message.author.id));
       return;
     }
-    void applyAntiSpam(message, db, events, messageTimes)
+    void applyMessageProtections(message, db, events, messageTimes, repeatedMessages, moderationInFlight)
       .catch((error) => console.error(`Falha na automação anti-spam para ${message.author.id}:`, error));
   });
   setInterval(() => {
@@ -395,8 +578,36 @@ async function startBot(client, { events, db }) {
       if (recent.length) messageTimes.set(key, recent);
       else messageTimes.delete(key);
     }
+    for (const [key, entries] of repeatedMessages) {
+      const recent = entries.filter((entry) => entry.timestamp > cutoff);
+      if (recent.length) repeatedMessages.set(key, recent);
+      else repeatedMessages.delete(key);
+    }
+    for (const [guildId, timestamps] of joinTimes) {
+      const recent = timestamps.filter((timestamp) => timestamp > cutoff);
+      if (recent.length) joinTimes.set(guildId, recent);
+      else joinTimes.delete(guildId);
+    }
   }, 60_000).unref();
   client.on("guildMemberUpdate", async (before, after) => {
+    const previousTimeout = before.communicationDisabledUntilTimestamp;
+    const currentTimeout = after.communicationDisabledUntilTimestamp;
+    if (previousTimeout && !currentTimeout
+      && !isTimeoutRemovalBeingRecorded(after.guild.id, after.id)) {
+      const expiredNaturally = previousTimeout <= Date.now();
+      recordGatewayActivity({
+        guildId: after.guild.id,
+        actorId: "SYSTEM",
+        actorTag: "Discord",
+        targetId: after.id,
+        targetTag: after.user.tag,
+        action: expiredNaturally ? "timeout_expired" : "timeout_removed_external",
+        reason: expiredNaturally
+          ? "O timeout terminou conforme o prazo configurado."
+          : "O timeout foi removido fora dos fluxos auditados do NineX.",
+      });
+      events.emit("update", { type: "moderation", action: "timeout-expired", targetId: after.id });
+    }
     const added = after.roles.cache.filter((role) => !before.roles.cache.has(role.id)).map((role) => role.name);
     const removed = before.roles.cache.filter((role) => !after.roles.cache.has(role.id)).map((role) => role.name);
     if (!added.length && !removed.length) return;
@@ -452,9 +663,21 @@ async function startBot(client, { events, db }) {
         "ticket-open": null,
         "ticket-close": null,
         "ticket-add": "tickets.manage",
+        appeal: null,
+        report: null,
       }[command];
       if (requiredPermission && !access.can(requiredPermission)) {
         return interaction.editReply("Seu cargo não tem permissão para este comando.");
+      }
+
+      if (command === "appeal") {
+        const appealUrl = process.env.PUBLIC_URL ? new URL("/appeal", process.env.PUBLIC_URL).toString() : "URL do site não configurada.";
+        return interaction.editReply(`Use a página segura para consultar e contestar suas punições: ${appealUrl}`);
+      }
+
+      if (command === "report") {
+        const reportUrl = process.env.PUBLIC_URL ? new URL("/report", process.env.PUBLIC_URL).toString() : "URL do site não configurada.";
+        return interaction.editReply(`Use este formulário seguro para enviar uma denúncia privada à equipe: ${reportUrl}`);
       }
 
       if (["ban", "kick", "timeout", "untimeout", "warn"].includes(command)) {
@@ -473,6 +696,7 @@ async function startBot(client, { events, db }) {
           targetId: target.id,
           reason: interaction.options.getString("motivo", true),
           durationMs: command === "timeout" ? interaction.options.getInteger("minutos", true) * 60_000 : undefined,
+          evidenceUrl: interaction.options.getString("evidencia") || "",
         });
         events.emit("update", { type: "moderation", action, targetId: target.id });
         return interaction.editReply(`${result.action === "warn" ? "Advertência registrada" : "Ação concluída"} para ${result.targetTag}. Registro #${result.id}.`);
@@ -483,6 +707,7 @@ async function startBot(client, { events, db }) {
           guild, actor, actorAccess: access, action: "unban",
           targetId: interaction.options.getString("usuario_id", true),
           reason: interaction.options.getString("motivo", true),
+          evidenceUrl: interaction.options.getString("evidencia") || "",
         });
         events.emit("update", { type: "moderation", action: "unban", targetId: result.targetId });
         return interaction.editReply(`Desbanimento concluído. Registro #${result.id}.`);
@@ -508,7 +733,7 @@ async function startBot(client, { events, db }) {
 
       if (command === "case") {
         const caseId = interaction.options.getInteger("id", true);
-        const row = db.prepare(`SELECT id, actor_tag, target_tag, target_id, action, reason, duration_ms, created_at
+        const row = db.prepare(`SELECT id, actor_tag, target_tag, target_id, action, reason, duration_ms, evidence_url, created_at
           FROM moderation_actions WHERE guild_id = ? AND id = ?`).get(guild.id, caseId);
         if (!row) return interaction.editReply("Registro de moderação não encontrado.");
         const embed = new EmbedBuilder().setColor(0x8b5cf6)
@@ -518,6 +743,7 @@ async function startBot(client, { events, db }) {
             { name: "Responsável", value: row.actor_tag, inline: true },
             { name: "Usuário", value: `${row.target_tag} (${row.target_id})` },
             { name: "Motivo", value: row.reason.slice(0, 1000) },
+            ...(row.evidence_url ? [{ name: "Evidência", value: row.evidence_url }] : []),
             ...(row.duration_ms ? [{ name: "Duração", value: `${Math.round(row.duration_ms / 60_000)} minutos`, inline: true }] : []),
             { name: "Data", value: `<t:${Math.floor(new Date(`${row.created_at}Z`).getTime() / 1000)}:F>` },
           );
@@ -575,6 +801,8 @@ async function startBot(client, { events, db }) {
         if (ticket.existing) {
           return interaction.editReply(`Você já tem o atendimento aberto em <#${ticket.channel.id}>.`);
         }
+        void notifyStaff(guild, db, `Novo atendimento #${ticket.id} · ${interaction.user.tag} · ${subject}`)
+          .catch((error) => console.error(`Falha ao notificar sobre o atendimento #${ticket.id}:`, error));
         events.emit("update", { type: "ticket", id: ticket.id, operation: "open" });
         return interaction.editReply(`Atendimento **#${ticket.id}** criado: <#${ticket.channel.id}>. Somente você e a equipe autorizada podem ver o canal.`);
       }
