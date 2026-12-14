@@ -193,6 +193,11 @@ const verifiedMembers = new Map();
 async function fetchVerifiedMember(guild, userId) {
   const cached = verifiedMembers.get(userId);
   if (cached && cached.expiresAt > Date.now()) return cached.member;
+  const guildMember = guild.members.cache.get(userId);
+  if (guildMember) {
+    verifiedMembers.set(userId, { member: guildMember, expiresAt: Date.now() + 30_000 });
+    return guildMember;
+  }
   const member = await guild.members.fetch({ user: userId, force: true });
   verifiedMembers.set(userId, { member, expiresAt: Date.now() + 30_000 });
   return member;
