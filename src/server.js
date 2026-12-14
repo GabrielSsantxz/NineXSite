@@ -2717,9 +2717,11 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
       claim: ["Atendimento assumido", `Responsável: ${req.staff.user.tag}.`],
       note: ["Nota interna adicionada", "O conteúdo permanece visível somente à equipe no painel."],
       priority: ["Prioridade atualizada", `Nova prioridade: ${priority}.`],
-      route: ["Atendimento encaminhado", `Categoria: ${routedCategory.name}.`],
       archive: ["Transcrição arquivada", "A cópia do histórico foi atualizada."],
     };
+    if (operation === "route") {
+      labels.route = ["Atendimento encaminhado", `Categoria: ${routedCategory.name}.`];
+    }
     const [title, detail] = labels[operation];
     await postTicketChannelEvent(req.staff.guild, ticket, req.staff.user, title, detail);
   }
