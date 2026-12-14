@@ -864,7 +864,7 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   if (loadError) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("alert")}</span><strong>Não foi possível carregar a conversa</strong><p>${escapeHtml(loadError)}</p></div>`;
   if (!detail) return `<div class="ticket-chat-empty"><span class="ticket-chat-empty-icon">${icon("ticket")}</span><strong>Selecione um atendimento</strong><p>As mensagens e ferramentas da equipe aparecerão aqui.</p></div>`;
 
-  const { ticket, messages, notes } = detail;
+  const { ticket, messages, notes, transcriptExpired } = detail;
   const closed = ticket.status === "closed";
   const closing = !closed && ticket.conversation_status === "resolved";
   const macros = (settings?.macros || []).map((macro) => `<button class="button small" type="button" data-ticket-macro="${macro.id}">${escapeHtml(macro.name)}</button>`).join("");
@@ -1168,7 +1168,7 @@ async function renderTicketSettings() {
     <div class="ticket-tabs"><button class="button" data-ticket-tab="queue">Fila de atendimento</button><button class="button primary" data-ticket-tab="settings">Categorias e respostas</button><a class="button" href="/ticket" target="_blank" rel="noopener noreferrer">Portal do membro ${icon("arrow")}</a></div>
     <div class="ticket-settings-grid"><section class="card content-card"><div class="card-heading"><div><h2>Roteamento e prazos</h2><p>Defina categorias, cargos responsáveis e o SLA de primeira resposta.</p></div><button class="button small" id="ticket-add-category">${icon("plus")} Categoria</button></div>
       <form id="ticket-categories-form" class="settings-form"><div id="ticket-category-editor">${data.categories.map((category, index) => `<div class="ticket-category-row" data-category-row>
-        <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9-]{2,32}" required></label>
+        <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9\\-]{2,32}" required></label>
         <label class="field"><span>Nome exibido</span><input class="input" name="categoryName" value="${escapeHtml(category.name)}" maxlength="48" required></label>
         <label class="field"><span>SLA (min)</span><input class="input" type="number" name="slaMinutes" min="5" max="1440" value="${category.slaMinutes}" required></label>
         <label class="field"><span>Cargos staff (IDs, vírgula)</span><input class="input" name="roleIds" value="${escapeHtml((category.roleIds || []).join(", "))}" placeholder="Vazio = equipe com tickets.manage"></label>
@@ -1186,7 +1186,7 @@ async function renderTicketSettings() {
   }));
   const categoryEditor = document.querySelector("#ticket-category-editor");
   const categoryMarkup = (category = { id: "", name: "", slaMinutes: 30, roleIds: [] }) => `<div class="ticket-category-row" data-category-row>
-    <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9-]{2,32}" required></label>
+    <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9\\-]{2,32}" required></label>
     <label class="field"><span>Nome exibido</span><input class="input" name="categoryName" value="${escapeHtml(category.name)}" maxlength="48" required></label>
     <label class="field"><span>SLA (min)</span><input class="input" type="number" name="slaMinutes" min="5" max="1440" value="${category.slaMinutes}" required></label>
     <label class="field"><span>Cargos staff (IDs, vírgula)</span><input class="input" name="roleIds" value="${escapeHtml((category.roleIds || []).join(", "))}" placeholder="Vazio = equipe com tickets.manage"></label>
