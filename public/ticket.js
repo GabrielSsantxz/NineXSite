@@ -139,12 +139,12 @@ function renderTicketList() {
 
 function renderShell() {
   root.innerHTML = `<header class="appeal-title report-title">
-      <div><span class="eyebrow">NINEX · SUPORTE</span><h1>Central de suporte</h1><p>Olá, ${escapeHtml(session.user.username)}. Abra um atendimento privado e acompanhe as respostas da equipe.</p></div>
+      <div><span class="eyebrow">NINEX · SUPORTE</span><h1>Central de suporte</h1><p>Olá, ${escapeHtml(session.user.username)}. Abra um atendimento privado e acompanhe as respostas da equipe pelo site.</p></div>
       ${session.user.avatar ? `<img src="${escapeHtml(session.user.avatar)}" alt="" class="appeal-avatar">` : ""}
     </header>
     <div class="report-layout">
       <aside class="report-sidebar"><article class="card report-list-card">
-        <div class="report-list-heading"><div><h2>Seus atendimentos</h2><p>Conversas sincronizadas com o Discord.</p></div><button class="button small" id="new-ticket">Novo</button></div>
+        <div class="report-list-heading">        <div><h2>Seus atendimentos</h2><p>Atendimentos privados com a equipe.</p></div><button class="button small" id="new-ticket">Novo</button></div>
         <div id="ticket-list" class="report-ticket-list"></div>
       </article></aside>
       <section id="ticket-main" class="report-main"></section>
@@ -175,7 +175,7 @@ function showNewTicketForm() {
     </button><input id="ticket-create-files" type="file" accept="${TICKET_UPLOAD_ACCEPT}" multiple hidden><small id="ticket-create-files-help" class="report-file-hint">Até 5 arquivos · 25 MB por arquivo · 50 MB no total.</small><div id="ticket-create-file-list" class="report-file-list"></div></div>
     <p id="ticket-create-error" class="appeal-error" hidden></p>
     <button class="button primary report-submit-button" type="submit">Abrir atendimento</button>
-    <p class="subtle-copy">O canal privado correspondente também será criado no Discord.</p>
+    <p class="subtle-copy">A equipe responderá por aqui quando seu atendimento for atualizado.</p>
   </form>`;
   const form = document.querySelector("#ticket-create-form");
   const getFiles = bindTicketFilePicker(form, "ticket-create-files-trigger", "ticket-create-files",
@@ -226,13 +226,84 @@ function messageMarkup(message) {
     }
     return `<a class="report-evidence-link" href="${url}" target="_blank" rel="noopener noreferrer">${name}</a>`;
   }).join("");
-  return `<div class="report-chat-row ${message.authorId === session.user.id ? "own" : ""}">
+  return `<div class="report-chat-row ${message.authorId === session.user.id ? "own" : ""}" data-ticket-message-id="${escapeHtml(message.id)}">
     <span class="report-chat-avatar ${message.authorId === session.user.id ? "reporter" : "staff"}">${escapeHtml(author.slice(0, 2).toUpperCase())}</span>
-    <article class="report-message"><header><strong>${escapeHtml(author)}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === session.user.id ? "Você" : "Discord"}</span></strong><time>${dateLabel(message.createdAt)}</time></header>
+    <article class="report-message"><header><strong>${escapeHtml(author)}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === session.user.id ? "Você" : "Membro"}</span></strong><time>${dateLabel(message.createdAt)}</time></header>
       ${message.content ? `<p>${escapeHtml(message.content).replace(/\n/g, "<br>")}</p>` : ""}
       ${attachments ? `<div class="report-attachment-grid">${attachments}</div>` : ""}
     </article>
   </div>`;
+}
+
+function closedTicketNote(ticket) {
+  return ticket.rating
+    ? `Obrigado por avaliar este atendimento: ${ticket.rating}/5.`
+    : `Este atendimento foi encerrado. Sua avaliação continua disponível enquanto o ticket estiver no histórico. <button class="button small" id="ticket-rating-open" type="button">Avaliar atendimento</button>`;
+}
+
+function ticketRatingModalMarkup(ticket) {
+  return `<div class="modal-backdrop ticket-rating-backdrop" id="ticket-rating-modal" role="dialog" aria-modal="true" aria-labelledby="ticket-rating-title">
+    <section class="modal ticket-rating-modal">
+      <div class="modal-head"><div><h2 id="ticket-rating-title">Como foi o atendimento?</h2><p>Avalie sua experiência com a equipe no ticket #${ticket.id}.</p></div><button class="icon-button" id="ticket-rating-dismiss" type="button" aria-label="Fechar avaliação">×</button></div>
+      <form id="ticket-rating-form">
+        <div class="ticket-rating-options" role="radiogroup" aria-label="Nota de 1 a 5">
+          ${[1, 2, 3, 4, 5].map((rating) => `<button class="ticket-rating-star" type="button" data-rating-value="${rating}" aria-label="${rating} de 5 estrelas" aria-pressed="false">★</button>`).join("")}
+        </div>
+        <label class="field"><span>Comentário opcional</span><textarea class="textarea" name="comment" maxlength="1000" placeholder="Conte como foi sua experiência."></textarea></label>
+        <p id="ticket-rating-error" class="appeal-error" hidden></p>
+        <div class="modal-foot"><button class="button" id="ticket-rating-later" type="button">Avaliar depois</button><button class="button primary" type="submit" disabled>Enviar avaliação</button></div>
+      </form>
+    </section>
+  </div>`;
+}
+
+function bindTicketRating(ticket) {
+  const modal = document.querySelector("#ticket-rating-modal");
+  if (!modal) return;
+  const hide = () => { modal.hidden = true; };
+  const show = () => { modal.hidden = false; };
+  document.querySelector("#ticket-rating-open")?.addEventListener("click", show);
+  document.querySelector("#ticket-rating-dismiss")?.addEventListener("click", hide);
+  document.querySelector("#ticket-rating-later")?.addEventListener("click", hide);
+  modal.addEventListener("click", (event) => {
+    if (event.target === modal) hide();
+  });
+
+  let selectedRating = 0;
+  const form = document.querySelector("#ticket-rating-form");
+  const submit = form.querySelector("[type=submit]");
+  const error = document.querySelector("#ticket-rating-error");
+  modal.querySelectorAll("[data-rating-value]").forEach((button) => button.addEventListener("click", () => {
+    selectedRating = Number(button.dataset.ratingValue);
+    modal.querySelectorAll("[data-rating-value]").forEach((star) => {
+      const active = Number(star.dataset.ratingValue) <= selectedRating;
+      star.setAttribute("aria-pressed", String(Number(star.dataset.ratingValue) === selectedRating));
+      star.classList.toggle("selected", active);
+    });
+    submit.disabled = false;
+    error.hidden = true;
+  }));
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!selectedRating) return;
+    submit.disabled = true;
+    error.hidden = true;
+    try {
+      const result = await request(`/api/my/tickets/${ticket.id}/rating`, {
+        method: "POST",
+        headers: { "x-csrf-token": session.csrf },
+        body: JSON.stringify({ rating: selectedRating, comment: form.elements.comment.value }),
+      });
+      ticket.rating = result.rating;
+      document.querySelector("#ticket-closed-note").innerHTML = closedTicketNote(ticket);
+      modal.remove();
+      lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}:${ticket.rating_deadline || ""}:${ticket.rating || ""}`;
+    } catch (requestError) {
+      submit.disabled = false;
+      error.textContent = requestError.message;
+      error.hidden = false;
+    }
+  });
 }
 
 async function showThread(id, response = null) {
@@ -240,7 +311,7 @@ async function showThread(id, response = null) {
   if (Number(id) !== Number(selectedTicketId)) return;
   const { ticket, messages } = data;
   newestMessageStamp = messages.length ? String(messages[messages.length - 1].createdAt) : "";
-  lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}:${ticket.rating_deadline || ""}`;
+  lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}:${ticket.rating_deadline || ""}:${ticket.rating || ""}`;
   lastRenderedMode = ticketMode(ticket);
   const closed = ticket.status === "closed";
   const closing = !closed && ticket.conversation_status === "resolved";
@@ -248,19 +319,20 @@ async function showThread(id, response = null) {
   const main = document.querySelector("#ticket-main");
   if (!main) return;
   const transcriptNotice = data.transcriptExpired
-    ? "A cópia desta conversa expirou conforme a retenção configurada; o canal original pode continuar no Discord."
+    ? "A cópia desta conversa expirou conforme a retenção configurada."
     : "";
   main.innerHTML = `<section class="card report-thread-card">
     <header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar staff">NX</span><div><span class="eyebrow">NINEX · EQUIPE DE SUPORTE</span><h2>Atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · Criado ${dateLabel(ticket.created_at)}</p></div></div><span id="ticket-status" class="badge ${badgeClass}">${statusName(ticket)}</span></header>
     <div id="ticket-conversation" class="report-conversation">${messages.map(messageMarkup).join("") || `<p class="subtle-copy">${transcriptNotice || "A conversa ainda não possui mensagens."}</p>`}</div>
     ${closed
-      ? `<div class="report-closed-note">${ticket.rating ? `Obrigado por avaliar este atendimento: ${ticket.rating}/5.` : "O prazo de avaliação foi encerrado."}<p>${escapeHtml(transcriptNotice || "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p></div>`
+      ? `<div class="report-closed-note" id="ticket-closed-note">${closedTicketNote(ticket)}<p>${escapeHtml(transcriptNotice || "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p></div>`
       : closing
-        ? `<div class="report-closed-note"><span>Atendimento encerrando</span><p>${ticket.rating_dm_sent ? "A avaliação foi enviada por DM pelo bot." : "Não foi possível enviar a avaliação por DM."} O atendimento será fechado em ${dateLabel(ticket.rating_deadline)}. As respostas estão desativadas durante esse período.</p></div>`
+        ? `<div class="report-closed-note"><span>Atendimento encerrando</span><p>As respostas estão desativadas enquanto a equipe finaliza o atendimento.</p></div>`
         : `<form id="ticket-reply-form" class="report-reply-form"><textarea class="textarea" name="message" maxlength="2000" aria-label="Mensagem para a equipe" placeholder="Escreva sua mensagem..."></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="ticket-reply-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-reply-files" type="file" accept="${TICKET_UPLOAD_ACCEPT}" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="ticket-reply-file-list" class="report-file-list"></div><p id="ticket-reply-error" class="appeal-error" hidden></p></form>`}
-  </section>`;
+  </section>${closed && !ticket.rating ? ticketRatingModalMarkup(ticket) : ""}`;
   const conversation = document.querySelector("#ticket-conversation");
   conversation.scrollTop = conversation.scrollHeight;
+  bindTicketRating(ticket);
   const form = document.querySelector("#ticket-reply-form");
   if (!form) return;
   const getFiles = bindTicketFilePicker(form, "ticket-reply-files-trigger", "ticket-reply-files",
@@ -299,7 +371,7 @@ async function showThread(id, response = null) {
       await refreshSelectedTicket();
     } catch (refreshError) {
       console.error("Mensagem enviada, mas não foi possível atualizar a conversa:", refreshError);
-      error.textContent = "Mensagem enviada, mas a conversa não atualizou. Ela será sincronizada automaticamente.";
+      error.textContent = "Mensagem enviada, mas a conversa não atualizou. Ela será atualizada automaticamente.";
       error.hidden = false;
     }
     button.disabled = false;
@@ -332,18 +404,43 @@ async function refreshSelectedTicket(data = null) {
     return;
   }
   const wasAtBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 80;
-  conversation.innerHTML = detail.messages.map(messageMarkup).join("")
-    || `<p class="subtle-copy">${detail.transcriptExpired
-      ? "A cópia desta conversa expirou conforme a retenção configurada; o canal original pode continuar no Discord."
+  const incomingIds = new Set(detail.messages.map((message) => String(message.id)));
+  const currentRows = [...conversation.querySelectorAll("[data-ticket-message-id]")];
+  for (const row of currentRows) {
+    if (!incomingIds.has(row.dataset.ticketMessageId)) row.remove();
+  }
+  if (!detail.messages.length) {
+    conversation.innerHTML = `<p class="subtle-copy">${detail.transcriptExpired
+      ? "A cópia desta conversa expirou conforme a retenção configurada."
       : "A conversa ainda não possui mensagens."}</p>`;
-  if (wasAtBottom) conversation.scrollTop = conversation.scrollHeight;
+  } else {
+    conversation.querySelector(".subtle-copy")?.remove();
+    const existingIds = new Set(
+      [...conversation.querySelectorAll("[data-ticket-message-id]")].map((row) => row.dataset.ticketMessageId),
+    );
+    let appendedMessage = false;
+    for (const message of detail.messages) {
+      if (existingIds.has(String(message.id))) continue;
+      conversation.insertAdjacentHTML("beforeend", messageMarkup(message));
+      existingIds.add(String(message.id));
+      appendedMessage = true;
+    }
+    if (wasAtBottom && appendedMessage) conversation.scrollTop = conversation.scrollHeight;
+  }
   newestMessageStamp = detail.messages.length
     ? String(detail.messages[detail.messages.length - 1].createdAt) : "";
-  lastRenderedStatus = `${detail.ticket.status}:${detail.ticket.conversation_status}:${detail.ticket.rating_deadline || ""}`;
+  lastRenderedStatus = `${detail.ticket.status}:${detail.ticket.conversation_status}:${detail.ticket.rating_deadline || ""}:${detail.ticket.rating || ""}`;
   const badge = document.querySelector("#ticket-status");
   if (badge) {
     badge.textContent = statusName(detail.ticket);
     badge.className = `badge ${detail.ticket.status === "closed" ? "" : detail.ticket.conversation_status === "resolved" ? "amber" : "green"}`;
+  }
+  const closedNote = document.querySelector("#ticket-closed-note");
+  if (closedNote && detail.ticket.status === "closed") {
+    closedNote.innerHTML = `${closedTicketNote(detail.ticket)}<p>${escapeHtml(detail.transcriptExpired
+      ? "A cópia desta conversa expirou conforme a retenção configurada."
+      : "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p>`;
+    if (detail.ticket.rating) document.querySelector("#ticket-rating-modal")?.remove();
   }
 }
 
@@ -381,7 +478,7 @@ async function load() {
       const data = await request(`/api/my/tickets/${selectedTicketId}`);
       const stamp = data.messages.length ? String(data.messages[data.messages.length - 1].createdAt) : "";
       if (stamp !== newestMessageStamp
-        || `${data.ticket.status}:${data.ticket.conversation_status}:${data.ticket.rating_deadline || ""}` !== lastRenderedStatus) {
+        || `${data.ticket.status}:${data.ticket.conversation_status}:${data.ticket.rating_deadline || ""}:${data.ticket.rating || ""}` !== lastRenderedStatus) {
         await refreshSelectedTicket(data);
       }
     } catch (error) {

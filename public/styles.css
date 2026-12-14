@@ -2860,6 +2860,14 @@ tbody tr:hover { background: #ffffff03; }
 .ticket-attachments { display: flex; flex-wrap: wrap; gap: 7px; }
 .ticket-attachments a { color: #c4a8ff; font-size: 10px; text-decoration: underline; }
 .ticket-rating { display: flex; gap: 6px; margin: 7px 0; }
+.ticket-rating-backdrop[hidden] { display: none; }
+.ticket-rating-modal { width: min(100%, 430px); }
+.ticket-rating-options { display: flex; justify-content: center; gap: 8px; padding: 9px 0 17px; }
+.ticket-rating-star { width: 42px; height: 42px; border: 1px solid var(--line); border-radius: 11px; color: #77727f; background: #ffffff04; font-size: 24px; cursor: pointer; transition: .16s ease; }
+.ticket-rating-star:hover, .ticket-rating-star.selected { border-color: #8b5cf677; color: #c4a8ff; background: #8b5cf618; transform: translateY(-1px); }
+.ticket-rating-modal .field { display: grid; gap: 6px; color: var(--muted); font-size: 10px; }
+.ticket-rating-modal .modal-foot { flex-wrap: wrap; }
+.ticket-rating-open { margin-top: 9px; }
 .report-closed-note > p { margin: 8px 0 0; }
 .ticket-workspace { display: grid; grid-template-columns: minmax(250px, .34fr) minmax(0, .66fr); gap: 12px; align-items: stretch; }
 .ticket-queue-panel { display: flex; min-width: 0; max-height: min(72vh, 760px); flex-direction: column; padding: 14px; }

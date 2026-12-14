@@ -128,7 +128,6 @@ function seedAutomationSettings(db, guildId) {
     ["raid_join_threshold", "8"],
     ["raid_window_seconds", "10"],
     ["raid_lockdown_enabled", "false"],
-    ["ticket_response_alert_minutes", "30"],
     ["honeypot_enabled", "true"],
     ["honeypot_channel_id", HONEYPOT_DEFAULT_CHANNEL_ID],
     ["honeypot_message", HONEYPOT_DEFAULT_MESSAGE],

@@ -19,14 +19,12 @@ const { notifyStaff } = require("./notifications");
 const {
   DEFAULT_TICKET_CATEGORIES,
   archiveTicketTranscript,
-  fetchTicketMessages,
+  addTicketMessage,
   getTicketCategories,
+  getTicketCategory,
+  importLegacyTicketHistory,
   openTicket,
-  postTicketChannelEvent,
-  routeTicketChannel,
-  sendTicketMessage,
   setTicketStatus,
-  updateTicketChannel,
 } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
 const { AppealFilterError, getAppealMetrics, listAppeals, parseAppealFilters } = require("./appeals");
@@ -383,7 +381,7 @@ function saveTicketAttachments(ticketId, messageId, uploaderId, files) {
   if (!files.length) return;
   const insertAttachment = db.prepare(`
     INSERT INTO ticket_attachments
-      (ticket_id, discord_message_id, uploader_id, original_name, content_type, file_size, storage_name)
+      (ticket_id, message_id, uploader_id, original_name, content_type, file_size, storage_name)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
   db.transaction(() => {
@@ -394,14 +392,14 @@ function saveTicketAttachments(ticketId, messageId, uploaderId, files) {
   })();
 }
 
-function saveSentTicketAttachments(ticketId, messageId, uploaderId, files, res) {
+function saveTicketMessageAttachments(ticketId, messageId, uploaderId, files, res) {
   try {
     saveTicketAttachments(ticketId, messageId, uploaderId, files);
     return true;
   } catch (error) {
-    console.error(`Mensagem enviada ao Discord, mas os anexos do atendimento #${ticketId} não foram persistidos:`, error);
+    console.error(`Mensagem do atendimento #${ticketId} salva, mas seus anexos não foram persistidos:`, error);
     res.status(503).json({
-      error: "A mensagem chegou ao Discord, mas não foi possível salvar os anexos no portal. Não reenvie; atualize o atendimento e confira a conversa.",
+      error: "A mensagem foi salva, mas não foi possível salvar os anexos. Não reenvie; atualize o atendimento e confira a conversa.",
     });
     return false;
   }
@@ -410,13 +408,13 @@ function saveSentTicketAttachments(ticketId, messageId, uploaderId, files, res) 
 function ticketMessageAttachmentLinks(ticketId, messages, routePrefix) {
   if (!messages.length) return messages;
   const stored = db.prepare(`
-    SELECT id, discord_message_id, original_name, content_type, file_size
+    SELECT id, message_id, original_name, content_type, file_size
     FROM ticket_attachments WHERE ticket_id = ? ORDER BY id
   `).all(ticketId);
   if (!stored.length) return messages;
   const byMessage = new Map();
   for (const attachment of stored) {
-    const current = byMessage.get(attachment.discord_message_id) || [];
+    const current = byMessage.get(attachment.message_id) || [];
     current.push({
       id: attachment.id,
       name: attachment.original_name,
@@ -424,7 +422,7 @@ function ticketMessageAttachmentLinks(ticketId, messages, routePrefix) {
       size: attachment.file_size,
       url: `${routePrefix}/${attachment.id}`,
     });
-    byMessage.set(attachment.discord_message_id, current);
+    byMessage.set(attachment.message_id, current);
   }
   return messages.map((message) => ({
     ...message,
@@ -624,10 +622,6 @@ function reportThreadMessages(reportId) {
     ...message,
     attachments: attachmentsByMessage.get(message.id) || [],
   }));
-}
-
-function isUnavailableTicketChannelError(error) {
-  return [10003, 50001, 50013].includes(Number(error.code));
 }
 
 function asyncRoute(handler) {
@@ -2044,7 +2038,6 @@ app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) 
     pendingAnnouncements: db.prepare(
       "SELECT COUNT(*) AS count FROM scheduled_announcements WHERE guild_id = ? AND status = 'pending'",
     ).get(guildId).count,
-    ticketCategoryConfigured: Boolean(settings.ticket_category_id),
     staffRoles: [...staffRoleIds].filter((roleId) => req.staff.guild.roles.cache.has(roleId)).length,
     openTickets: db.prepare("SELECT COUNT(*) AS count FROM tickets WHERE guild_id = ? AND status = 'open'").get(guildId).count,
     pendingAppeals: db.prepare("SELECT COUNT(*) AS count FROM moderation_appeals WHERE guild_id = ? AND status = 'pending'").get(guildId).count,
@@ -2220,15 +2213,11 @@ app.post("/api/tickets", mutating, ticketLimiter, authenticateGuildMember(), rec
     if (ticket.existing) return res.status(409).json({
       error: "Você já possui um atendimento aberto.",
       id: ticket.id,
-      channelId: ticket.channel.id,
     });
     if (files.length) {
-      if (!saveSentTicketAttachments(ticket.id, ticket.submissionMessageId, req.streamUser.user.id, files, res)) return;
+      if (!saveTicketMessageAttachments(ticket.id, ticket.submissionMessageId, req.streamUser.user.id, files, res)) return;
     }
     attachmentsSaved = true;
-    void notifyStaff(req.streamUser.guild, db,
-      `Novo atendimento #${ticket.id} · ${req.streamUser.user.tag} · ${subject}`)
-      .catch((error) => console.error(`Falha ao notificar sobre o atendimento #${ticket.id}:`, error));
     events.emit("update", { type: "ticket", id: ticket.id, operation: "open" });
     res.status(201).json({ id: ticket.id });
   } finally {
@@ -2249,26 +2238,17 @@ app.get("/api/my/tickets", authenticateGuildMember(), (req, res) => {
 app.get("/api/my/tickets/:id", authenticateGuildMember(), asyncRoute(async (req, res) => {
   const ticket = db.prepare(`
     SELECT id, channel_id, subject, category, priority, status, conversation_status, created_at,
-      updated_at, closed_at, rating, rating_deadline, (rating_message_id IS NOT NULL) AS rating_dm_sent,
+      updated_at, closed_at, rating, rating_deadline,
       resolution_reason, archived_at
     FROM tickets WHERE id = ? AND guild_id = ? AND requester_id = ?
   `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
   if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
-  const transcript = ticket.status === "closed" ? db.prepare(`
-    SELECT content FROM ticket_transcripts
-    WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')
-  `).get(ticket.id, req.streamUser.guild.id) : null;
-  let messages = transcript ? JSON.parse(transcript.content) : [];
-  const transcriptExpired = ticket.status === "closed" && Boolean(ticket.archived_at) && !transcript;
-  if (!transcript && !transcriptExpired && ticket.channel_id) {
-    const channel = await req.streamUser.guild.channels.fetch(ticket.channel_id).catch((error) => {
-      if (error.code === 10003) return null;
-      throw error;
-    });
-    if (channel?.isTextBased() && channel.messages) {
-      messages = (await fetchTicketMessages(channel, 100, db, ticket.id)).slice(-100);
-    }
-  }
+  const messages = await importLegacyTicketHistory(req.streamUser.guild, ticket, db);
+  const transcriptExpired = ticket.status === "closed" && Boolean(ticket.archived_at)
+    && !db.prepare(`SELECT 1 FROM ticket_transcripts
+      WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')`)
+      .get(ticket.id, req.streamUser.guild.id)
+    && !messages.length;
   res.json({
     ticket,
     messages: ticketMessageAttachmentLinks(ticket.id, messages, `/api/my/tickets/${ticket.id}/attachments`),
@@ -2296,36 +2276,25 @@ app.post("/api/my/tickets/:id/messages", mutating, ticketLimiter, authenticateGu
     const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
     if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
     if (ticket.status !== "open" || ticket.conversation_status === "resolved") {
-      return res.status(409).json({ error: "Este atendimento está encerrando ou já foi fechado. A avaliação fica disponível por DM durante 30 segundos." });
+      return res.status(409).json({ error: "Este atendimento está encerrando ou já foi fechado." });
     }
     if ((!message && !files.length) || message.length > 2000) {
       return res.status(400).json({ error: "Escreva uma mensagem de até 2.000 caracteres ou adicione um anexo." });
     }
-    const channel = ticket.channel_id
-      ? await req.streamUser.guild.channels.fetch(ticket.channel_id).catch((error) => {
-        if (error.code === 10003) return null;
-        throw error;
-      })
-      : null;
-    if (!channel?.isTextBased()) return res.status(410).json({ error: "O canal de atendimento não está mais disponível." });
-    const sent = await sendTicketMessage({
-      channel,
+    await importLegacyTicketHistory(req.streamUser.guild, ticket, db);
+    const messageId = addTicketMessage(db, {
       ticketId: ticket.id,
-      db,
-      actor: req.streamUser.user,
-      actorType: "member",
-      content: message,
-      attachments: files.map((file) => ({ ...file, discordName: cleanAttachmentName(file.originalname) })),
+      authorId: req.streamUser.user.id,
+      authorTag: req.streamUser.user.tag,
+      authorType: "member",
+      content: message || "",
     });
-    if (files.length && !saveSentTicketAttachments(ticket.id, sent.id, req.streamUser.user.id, files, res)) return;
+    if (files.length && !saveTicketMessageAttachments(ticket.id, messageId, req.streamUser.user.id, files, res)) return;
     attachmentsSaved = true;
     db.prepare(`
       UPDATE tickets SET last_member_message_at = datetime('now'), conversation_status = 'waiting_staff',
         alert_sent_at = NULL, updated_at = datetime('now') WHERE id = ?
     `).run(ticket.id);
-    void notifyStaff(req.streamUser.guild, db,
-      `Nova mensagem no atendimento #${ticket.id} enviada por ${req.streamUser.user.tag} · ${ticket.subject}`)
-      .catch((error) => console.error(`Falha ao notificar sobre o atendimento #${ticket.id}:`, error));
     events.emit("update", { type: "ticket", id: ticket.id, operation: "message" });
     res.status(201).json({ ok: true });
   } finally {
@@ -2334,13 +2303,42 @@ app.post("/api/my/tickets/:id/messages", mutating, ticketLimiter, authenticateGu
 }));
 
 app.post("/api/my/tickets/:id/rating", mutating, ticketLimiter, authenticateGuildMember(), (req, res) => {
-  res.status(410).json({ error: "A avaliação é feita pelos botões enviados pelo bot na sua DM e fica disponível por 30 segundos." });
+  const rating = Number(req.body.rating);
+  const comment = typeof req.body.comment === "string" ? req.body.comment.trim() : "";
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5 || comment.length > 1000) {
+    return res.status(400).json({ error: "Escolha uma avaliação de 1 a 5 e escreva um comentário de até 1.000 caracteres." });
+  }
+  const result = db.prepare(`
+    UPDATE tickets SET rating = ?, rating_comment = ?, updated_at = datetime('now')
+    WHERE id = ? AND guild_id = ? AND requester_id = ? AND status = 'closed' AND rating IS NULL
+  `).run(rating, comment || null, req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+  if (!result.changes) {
+    const ticket = db.prepare(`
+      SELECT status, rating FROM tickets
+      WHERE id = ? AND guild_id = ? AND requester_id = ?
+    `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+    if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
+    if (ticket.status !== "closed") return res.status(409).json({ error: "A avaliação fica disponível após o encerramento do atendimento." });
+    if (ticket.rating !== null) return res.status(409).json({ error: "Este atendimento já foi avaliado." });
+    return res.status(409).json({ error: "Não foi possível registrar esta avaliação." });
+  }
+  recordActivity({
+    guildId: req.streamUser.guild.id,
+    actorId: req.streamUser.user.id,
+    actorTag: req.streamUser.user.tag,
+    targetId: req.streamUser.user.id,
+    targetTag: `Atendimento #${req.params.id}`,
+    action: "ticket_rating",
+    reason: `Avaliação do atendimento: ${rating}/5.${comment ? ` Comentário: ${comment}` : ""}`,
+  });
+  events.emit("update", { type: "ticket", id: Number(req.params.id), operation: "rating" });
+  res.json({ ok: true, rating });
 });
 
 app.get("/api/tickets/settings", authenticateStaff("tickets.manage"), (req, res) => {
   const settings = Object.fromEntries(db.prepare(`
     SELECT key, value FROM guild_settings WHERE guild_id = ?
-      AND key IN ('ticket_categories', 'ticket_retention_days', 'ticket_response_alert_minutes')
+      AND key IN ('ticket_categories', 'ticket_retention_days')
   `).all(req.staff.guild.id).map((row) => [row.key, row.value]));
   const macros = db.prepare(`
     SELECT id, name, body, created_by, updated_at FROM ticket_macros
@@ -2350,7 +2348,6 @@ app.get("/api/tickets/settings", authenticateStaff("tickets.manage"), (req, res)
     categories: getTicketCategories(db, req.staff.guild.id),
     macros,
     retentionDays: Number(settings.ticket_retention_days) || 365,
-    fallbackSlaMinutes: Number(settings.ticket_response_alert_minutes) || 30,
   });
 });
 
@@ -2539,38 +2536,16 @@ app.get("/api/tickets/:id", authenticateStaff("tickets.manage"), asyncRoute(asyn
     SELECT id, actor_tag, note, created_at FROM ticket_notes
     WHERE ticket_id = ? ORDER BY id DESC LIMIT 50
   `).all(ticket.id);
-  let messages = [];
-  let channelAvailable = false;
-  const transcript = db.prepare(`
-    SELECT content FROM ticket_transcripts
-    WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')
-  `).get(ticket.id, req.staff.guild.id);
-  const transcriptExpired = ticket.status === "closed" && Boolean(ticket.archived_at) && !transcript;
-  if (ticket.status === "closed" && transcript) messages = JSON.parse(transcript.content);
-  if (!messages.length && !transcriptExpired && ticket.channel_id) {
-    const channel = await req.staff.guild.channels.fetch(ticket.channel_id).catch((error) => {
-      if (isUnavailableTicketChannelError(error)) {
-        console.warn(`Canal do atendimento #${ticket.id} indisponível para leitura (${error.code}).`);
-        return null;
-      }
-      throw error;
-    });
-    if (channel?.isTextBased() && channel.messages) {
-      try {
-        messages = await fetchTicketMessages(channel, 100, db, ticket.id);
-        channelAvailable = true;
-      } catch (error) {
-        if (!isUnavailableTicketChannelError(error)) throw error;
-        console.warn(`Histórico do atendimento #${ticket.id} indisponível para leitura (${error.code}).`);
-      }
-    }
-  }
-  if (!messages.length && transcript) messages = JSON.parse(transcript.content);
+  const messages = await importLegacyTicketHistory(req.staff.guild, ticket, db);
+  const transcriptExpired = ticket.status === "closed" && Boolean(ticket.archived_at)
+    && !db.prepare(`SELECT 1 FROM ticket_transcripts
+      WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')`)
+      .get(ticket.id, req.staff.guild.id)
+    && !messages.length;
   res.json({
     ticket,
     notes,
     messages: ticketMessageAttachmentLinks(ticket.id, messages, `/api/tickets/${ticket.id}/attachments`),
-    channelAvailable,
     transcriptExpired,
   });
 }));
@@ -2593,38 +2568,26 @@ app.post("/api/tickets/:id/reply", mutating, ticketLimiter, authenticateStaff("t
     const message = typeof req.body.message === "string" ? req.body.message.trim() : "";
     if (!ticket) return res.status(404).json({ error: "Atendimento não encontrado." });
     if (ticket.status !== "open" || ticket.conversation_status === "resolved") {
-      return res.status(409).json({ error: "Reabra o atendimento antes de responder; o prazo de avaliação está em andamento." });
+      return res.status(409).json({ error: "Reabra o atendimento antes de responder." });
     }
     if ((!message && !files.length) || message.length > 2000) {
       return res.status(400).json({ error: "Escreva uma mensagem de até 2.000 caracteres ou adicione um anexo." });
     }
-    const channel = ticket.channel_id
-      ? await req.staff.guild.channels.fetch(ticket.channel_id).catch((error) => {
-        if (error.code === 10003) return null;
-        throw error;
-      })
-      : null;
-    if (!channel?.isTextBased()) return res.status(410).json({ error: "O canal do atendimento não está mais disponível." });
-    const sent = await sendTicketMessage({
-      channel,
+    await importLegacyTicketHistory(req.staff.guild, ticket, db);
+    const messageId = addTicketMessage(db, {
       ticketId: ticket.id,
-      db,
-      actor: req.staff.user,
-      actorType: "staff",
-      content: message,
-      attachments: files.map((file) => ({ ...file, discordName: cleanAttachmentName(file.originalname) })),
+      authorId: req.staff.user.id,
+      authorTag: "Equipe NineX",
+      authorType: "staff",
+      content: message || "",
     });
-    if (files.length && !saveSentTicketAttachments(ticket.id, sent.id, req.staff.user.id, files, res)) return;
+    if (files.length && !saveTicketMessageAttachments(ticket.id, messageId, req.staff.user.id, files, res)) return;
     attachmentsSaved = true;
     db.prepare(`
       UPDATE tickets SET first_response_at = COALESCE(first_response_at, datetime('now')),
         last_staff_message_at = datetime('now'), conversation_status = 'waiting_member',
         alert_sent_at = NULL, updated_at = datetime('now') WHERE id = ?
     `).run(ticket.id);
-    void req.staff.guild.members.fetch(ticket.requester_id).then((member) => member.send({
-      content: `A equipe respondeu ao seu atendimento #${ticket.id}.${PUBLIC_URL ? ` Acompanhe em ${new URL("/ticket", PUBLIC_URL).toString()}.` : ""}`,
-      allowedMentions: { parse: [] },
-    })).catch((error) => console.error(`Falha ao avisar o autor do atendimento #${ticket.id}:`, error));
     events.emit("update", { type: "ticket", id: ticket.id, operation: "reply" });
     res.status(201).json({ ok: true });
   } finally {
@@ -2653,7 +2616,7 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
     return res.status(409).json({ error: "Somente atendimentos abertos podem ser encaminhados." });
   }
   if (ticket.conversation_status === "resolved" && operation !== "reopen" && operation !== "archive") {
-    return res.status(409).json({ error: "O atendimento está aguardando avaliação e será fechado em 30 segundos." });
+    return res.status(409).json({ error: "O atendimento já está em processo de encerramento." });
   }
   if (operation === "route" && typeof category !== "string") {
     return res.status(400).json({ error: "Selecione uma categoria para encaminhar o atendimento." });
@@ -2661,9 +2624,8 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
   if (operation === "status" && !["waiting_staff", "waiting_member", "resolved"].includes(status)) {
     return res.status(400).json({ error: "Estado de conversa inválido." });
   }
-  let statusResult = null;
   if (operation === "close" || operation === "reopen" || operation === "status") {
-    statusResult = await setTicketStatus({
+    await setTicketStatus({
       guild: req.staff.guild,
       ticket,
       status: operation === "close" ? "resolved" : operation === "reopen" ? "waiting_staff" : status,
@@ -2674,11 +2636,13 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
   if (operation === "archive") {
     if (ticket.status !== "closed") return res.status(409).json({ error: "Encerre o atendimento antes de arquivá-lo." });
     await archiveTicketTranscript(req.staff.guild, ticket, db);
-    if (ticket.channel_id) await updateTicketChannel(req.staff.guild, ticket, "closed", db);
   }
   const routedCategory = operation === "route"
-    ? await routeTicketChannel(req.staff.guild, ticket, category, db)
+    ? getTicketCategory(db, req.staff.guild.id, category)
     : null;
+  if (operation === "route" && !routedCategory) {
+    return res.status(400).json({ error: "Categoria de encaminhamento inválida." });
+  }
   const updateTicket = db.transaction(() => {
     if (operation === "claim") db.prepare(
       "UPDATE tickets SET assignee_id = ?, assignee_tag = ?, updated_at = datetime('now') WHERE id = ?",
@@ -2712,26 +2676,8 @@ app.patch("/api/tickets/:id", mutating, authenticateStaff("tickets.manage"), asy
     });
   });
   updateTicket();
-  if (["claim", "note", "priority", "route", "archive"].includes(operation)) {
-    const labels = {
-      claim: ["Atendimento assumido", `Responsável: ${req.staff.user.tag}.`],
-      note: ["Nota interna adicionada", "O conteúdo permanece visível somente à equipe no painel."],
-      priority: ["Prioridade atualizada", `Nova prioridade: ${priority}.`],
-      archive: ["Transcrição arquivada", "A cópia do histórico foi atualizada."],
-    };
-    if (operation === "route") {
-      labels.route = ["Atendimento encaminhado", `Categoria: ${routedCategory.name}.`];
-    }
-    const [title, detail] = labels[operation];
-    await postTicketChannelEvent(req.staff.guild, ticket, req.staff.user, title, detail);
-  }
   events.emit("update", { type: "ticket", id: ticket.id, operation });
-  res.json({
-    ok: true,
-    ...(statusResult?.closing && !statusResult.ratingDmSent
-      ? { warning: "A avaliação não pôde ser enviada por DM. Verifique as configurações de mensagens diretas do membro." }
-      : {}),
-  });
+  res.json({ ok: true });
 }));
 
 app.get("/api/settings", authenticateStaff("settings.manage"), (req, res) => {
@@ -2762,7 +2708,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const submitted = (field) => Object.prototype.hasOwnProperty.call(req.body, field);
   const logChannelId = readField("logChannelId", "log_channel_id");
   const welcomeChannelId = readField("welcomeChannelId", "welcome_channel_id");
-  const ticketCategoryId = readField("ticketCategoryId", "ticket_category_id");
   const welcomeMessage = readField("welcomeMessage", "welcome_message");
   const welcomeEnabled = readBoolean("welcomeEnabled", "welcome_enabled", "true");
   const farewellChannelId = readField("farewellChannelId", "farewell_channel_id");
@@ -2786,7 +2731,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const raidJoinThreshold = readInteger("raidJoinThreshold", "raid_join_threshold", 8);
   const raidWindowSeconds = readInteger("raidWindowSeconds", "raid_window_seconds", 10);
   const raidLockdownEnabled = readBoolean("raidLockdownEnabled", "raid_lockdown_enabled", "false");
-  const ticketResponseAlertMinutes = readInteger("ticketResponseAlertMinutes", "ticket_response_alert_minutes", 30);
   const automodExemptRoleIds = submitted("automodExemptRoleIds")
     ? req.body.automodExemptRoleIds
     : (previous.automod_exempt_role_ids || "").split(",").filter(Boolean);
@@ -2794,7 +2738,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const honeypotMessage = readField("honeypotMessage", "honeypot_message");
   const honeypotEnabled = readBoolean("honeypotEnabled", "honeypot_enabled", "false");
   const textValues = [
-    logChannelId, welcomeChannelId, ticketCategoryId, welcomeMessage, farewellChannelId,
+    logChannelId, welcomeChannelId, welcomeMessage, farewellChannelId,
     farewellMessage, autoRoleId, honeypotChannelId, honeypotMessage,
   ];
   const booleanValues = [
@@ -2809,7 +2753,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
       antiSpamMaxMessages, antiSpamWindowSeconds, antiSpamTimeoutMinutes,
       antiRepeatCount, antiRepeatWindowSeconds, antiRepeatTimeoutMinutes,
       mentionFloodMax, mentionFloodTimeoutMinutes, raidJoinThreshold,
-      raidWindowSeconds, ticketResponseAlertMinutes,
+      raidWindowSeconds,
     ].includes(null)) {
     return res.status(400).json({ error: "Os valores enviados para as configurações são inválidos." });
   }
@@ -2824,7 +2768,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
     ["welcomeChannelId", welcomeChannelId],
     ["farewellChannelId", farewellChannelId],
     ["honeypotChannelId", honeypotChannelId],
-    ["ticketCategoryId", ticketCategoryId],
   ]) {
     if (submitted(field) && channelId && !/^\d{17,20}$/.test(channelId)) {
       return res.status(400).json({ error: "Informe IDs de canal Discord válidos." });
@@ -2841,9 +2784,8 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   if (antiRepeatCount < 2 || antiRepeatCount > 20 || antiRepeatWindowSeconds < 2 || antiRepeatWindowSeconds > 60
     || antiRepeatTimeoutMinutes < 1 || antiRepeatTimeoutMinutes > 40320
     || mentionFloodMax < 2 || mentionFloodMax > 20 || mentionFloodTimeoutMinutes < 1 || mentionFloodTimeoutMinutes > 40320
-    || raidJoinThreshold < 3 || raidJoinThreshold > 100 || raidWindowSeconds < 5 || raidWindowSeconds > 120
-    || ticketResponseAlertMinutes < 5 || ticketResponseAlertMinutes > 1440) {
-    return res.status(400).json({ error: "Os limites de repetição, menções, anti-raid e alertas de tickets estão fora da faixa permitida." });
+    || raidJoinThreshold < 3 || raidJoinThreshold > 100 || raidWindowSeconds < 5 || raidWindowSeconds > 120) {
+    return res.status(400).json({ error: "Os limites de repetição, menções e anti-raid estão fora da faixa permitida." });
   }
   if (submitted("raidLockdownEnabled") && raidLockdownEnabled === "true"
     && !req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ManageGuild)) {
@@ -2897,15 +2839,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
     && !req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ModerateMembers)) {
     return res.status(400).json({ error: "O bot precisa da permissão Moderar Membros para ativar o honeypot." });
   }
-  if (submitted("ticketCategoryId") && ticketCategoryId) {
-    const category = await req.staff.guild.channels.fetch(ticketCategoryId).catch(() => null);
-    if (!category || category.guildId !== req.staff.guild.id || category.type !== ChannelType.GuildCategory) {
-      return res.status(400).json({ error: "A categoria de tickets deve ser uma categoria existente neste servidor." });
-    }
-    if (!req.staff.guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
-      return res.status(400).json({ error: "O bot precisa da permissão Gerenciar Canais para criar tickets nesta categoria." });
-    }
-  }
   const updateSetting = db.prepare(`
     INSERT INTO guild_settings (guild_id, key, value, updated_by)
     VALUES (?, ?, ?, ?)
@@ -2918,7 +2851,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
       ["welcomeChannelId", "welcome_channel_id", welcomeChannelId],
       ["welcomeMessage", "welcome_message", welcomeMessage],
       ["welcomeEnabled", "welcome_enabled", welcomeEnabled],
-      ["ticketCategoryId", "ticket_category_id", ticketCategoryId],
       ["farewellChannelId", "farewell_channel_id", farewellChannelId],
       ["farewellMessage", "farewell_message", farewellMessage],
       ["farewellEnabled", "farewell_enabled", farewellEnabled],
@@ -2940,7 +2872,6 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
       ["raidJoinThreshold", "raid_join_threshold", String(raidJoinThreshold)],
       ["raidWindowSeconds", "raid_window_seconds", String(raidWindowSeconds)],
       ["raidLockdownEnabled", "raid_lockdown_enabled", raidLockdownEnabled],
-      ["ticketResponseAlertMinutes", "ticket_response_alert_minutes", String(ticketResponseAlertMinutes)],
       ["automodExemptRoleIds", "automod_exempt_role_ids", automodExemptRoleIds.join(",")],
       ["honeypotChannelId", "honeypot_channel_id", honeypotChannelId],
       ["honeypotMessage", "honeypot_message", honeypotMessage],
@@ -3498,7 +3429,12 @@ async function purgeExpiredTicketData() {
     SELECT ticket_id FROM ticket_transcripts WHERE expires_at <= datetime('now')
   `).all();
   for (const { ticket_id: ticketId } of expired) {
-    const attachments = db.prepare("SELECT storage_name FROM ticket_attachments WHERE ticket_id = ?").all(ticketId);
+    const attachments = db.prepare(`
+      SELECT a.storage_name FROM ticket_attachments a
+      WHERE a.ticket_id = ? AND NOT EXISTS (
+        SELECT 1 FROM ticket_messages m WHERE m.ticket_id = a.ticket_id AND m.id = a.message_id
+      )
+    `).all(ticketId);
     for (const { storage_name: storageName } of attachments) {
       if (!/^[\da-f-]{36}$/i.test(storageName)) {
         throw new Error(`Nome de armazenamento inválido para anexo do ticket ${ticketId}.`);
@@ -3512,7 +3448,13 @@ async function purgeExpiredTicketData() {
   }
   db.transaction(() => {
     for (const { ticket_id: ticketId } of expired) {
-      db.prepare("DELETE FROM ticket_attachments WHERE ticket_id = ?").run(ticketId);
+      db.prepare(`
+        DELETE FROM ticket_attachments
+        WHERE ticket_id = ? AND NOT EXISTS (
+          SELECT 1 FROM ticket_messages m WHERE m.ticket_id = ticket_attachments.ticket_id
+            AND m.id = ticket_attachments.message_id
+        )
+      `).run(ticketId);
       db.prepare("DELETE FROM ticket_message_actors WHERE ticket_id = ?").run(ticketId);
       db.prepare("DELETE FROM ticket_transcripts WHERE ticket_id = ?").run(ticketId);
     }

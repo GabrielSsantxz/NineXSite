@@ -1,48 +1,7 @@
 const crypto = require("node:crypto");
-const {
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  ChannelType,
-  PermissionFlagsBits,
-  WebhookClient,
-} = require("discord.js");
-const { configuredRoles, roleDefinition } = require("./permissions");
 const { recordActivity } = require("./audit");
 
 let processingTicketClosures = false;
-
-function webhookEncryptionKey() {
-  const secret = process.env.SESSION_SECRET;
-  if (typeof secret !== "string" || secret.length < 32) {
-    throw new Error("SESSION_SECRET deve ter pelo menos 32 caracteres para proteger os webhooks dos tickets.");
-  }
-  return crypto.scryptSync(secret, "ninex-ticket-webhook-v1", 32);
-}
-
-function encryptWebhookToken(token) {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", webhookEncryptionKey(), iv);
-  const ciphertext = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
-  return [iv, cipher.getAuthTag(), ciphertext].map((part) => part.toString("base64url")).join(".");
-}
-
-function decryptWebhookToken(token) {
-  const [encodedIv, encodedTag, encodedCiphertext] = token.split(".");
-  if (!encodedIv || !encodedTag || !encodedCiphertext) {
-    throw new Error("O token do webhook do ticket está inválido.");
-  }
-  const decipher = crypto.createDecipheriv(
-    "aes-256-gcm",
-    webhookEncryptionKey(),
-    Buffer.from(encodedIv, "base64url"),
-  );
-  decipher.setAuthTag(Buffer.from(encodedTag, "base64url"));
-  return Buffer.concat([
-    decipher.update(Buffer.from(encodedCiphertext, "base64url")),
-    decipher.final(),
-  ]).toString("utf8");
-}
 
 const DEFAULT_TICKET_CATEGORIES = [
   { id: "support", name: "Suporte geral", slaMinutes: 30, roleIds: [] },
@@ -79,43 +38,6 @@ function getTicketCategories(db, guildId) {
 function getTicketCategory(db, guildId, categoryId) {
   const categories = getTicketCategories(db, guildId);
   return categories.find((category) => category.id === categoryId);
-}
-
-function ticketRoleIds(db, guildId, category) {
-  if (category?.roleIds?.length) {
-    return category.roleIds.filter((roleId) => {
-      const definition = roleDefinition(roleId, db, guildId);
-      return definition?.permissions.includes("*") || definition?.permissions.includes("tickets.manage");
-    });
-  }
-  const ids = new Set([
-    ...Object.keys(configuredRoles()),
-    ...db.prepare("SELECT role_id FROM role_permissions WHERE guild_id = ?").all(guildId).map((row) => row.role_id),
-  ]);
-  return [...ids].filter((roleId) => {
-    const definition = roleDefinition(roleId, db, guildId);
-    return definition?.permissions.includes("*") || definition?.permissions.includes("tickets.manage");
-  });
-}
-
-function ticketControls(ticketId, closed = false) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`ticket:close:${ticketId}`)
-      .setLabel(closed ? "Atendimento encerrado" : "Encerrar atendimento")
-      .setStyle(closed ? ButtonStyle.Secondary : ButtonStyle.Danger)
-      .setDisabled(closed),
-  );
-}
-
-function ticketRatingControls(ticketId, disabled = false) {
-  return new ActionRowBuilder().addComponents(
-    [1, 2, 3, 4, 5].map((rating) => new ButtonBuilder()
-      .setCustomId(`ticket:rate:${ticketId}:${rating}`)
-      .setLabel(String(rating))
-      .setStyle(ButtonStyle.Secondary)
-      .setDisabled(disabled)),
-  );
 }
 
 async function fetchTicketMessages(channel, maximum = 500, db, ticketId) {
@@ -157,14 +79,87 @@ async function fetchTicketMessages(channel, maximum = 500, db, ticketId) {
   });
 }
 
-async function archiveTicketTranscript(guild, ticket, db) {
-  if (!ticket.channel_id) return null;
-  const channel = await guild.channels.fetch(ticket.channel_id).catch((error) => {
-    if (error.code === 10003) return null;
-    throw error;
+function addTicketMessage(db, {
+  ticketId,
+  authorId,
+  authorTag,
+  authorType,
+  content = "",
+  attachments = [],
+  createdAt = new Date().toISOString(),
+  id = `site-${crypto.randomUUID()}`,
+}) {
+  db.prepare(`
+    INSERT OR IGNORE INTO ticket_messages
+      (id, ticket_id, author_id, author_tag, author_type, content, attachments, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, ticketId, authorId, authorTag, authorType, content, JSON.stringify(attachments), createdAt);
+  return id;
+}
+
+function getTicketMessages(db, ticketId) {
+  return db.prepare(`
+    SELECT id, author_id, author_tag, author_type, content, attachments, created_at
+    FROM ticket_messages WHERE ticket_id = ? ORDER BY sequence
+  `).all(ticketId).map((message) => ({
+    id: message.id,
+    authorId: message.author_id,
+    author: message.author_tag,
+    authorType: message.author_type,
+    content: message.content,
+    attachments: JSON.parse(message.attachments),
+    createdAt: message.created_at,
+  }));
+}
+
+async function importLegacyTicketHistory(guild, ticket, db) {
+  const historyState = db.prepare("SELECT legacy_history_imported FROM tickets WHERE id = ?").get(ticket.id);
+  if (historyState?.legacy_history_imported) return getTicketMessages(db, ticket.id);
+  const existing = getTicketMessages(db, ticket.id);
+  if (existing.length || !ticket.channel_id) {
+    db.prepare("UPDATE tickets SET legacy_history_imported = 1 WHERE id = ?").run(ticket.id);
+    return existing;
+  }
+
+  const transcript = db.prepare(`
+    SELECT content FROM ticket_transcripts
+    WHERE ticket_id = ? AND guild_id = ? AND expires_at > datetime('now')
+  `).get(ticket.id, ticket.guild_id);
+  let messages = transcript ? JSON.parse(transcript.content) : [];
+  if (!messages.length) {
+    const channel = await guild.channels.fetch(ticket.channel_id).catch((error) => {
+      if ([10003, 50001, 50013].includes(Number(error.code))) return null;
+      throw error;
+    });
+    if (channel?.isTextBased() && channel.messages) {
+      messages = await fetchTicketMessages(channel, 500, db, ticket.id);
+    }
+  }
+
+  const insertMessages = db.transaction(() => {
+    for (const message of messages) {
+      addTicketMessage(db, {
+        ticketId: ticket.id,
+        id: String(message.id),
+        authorId: String(message.authorId || "SYSTEM"),
+        authorTag: String(message.author || "Discord"),
+        authorType: message.authorType === "member" || String(message.authorId || "") === ticket.requester_id
+          ? "member" : "staff",
+        content: String(message.content || ""),
+        attachments: message.attachments || [],
+        createdAt: message.createdAt instanceof Date
+          ? message.createdAt.toISOString()
+          : new Date(message.createdAt).toISOString(),
+      });
+    }
+    db.prepare("UPDATE tickets SET legacy_history_imported = 1 WHERE id = ?").run(ticket.id);
   });
-  if (!channel?.isTextBased() || !channel.messages) return null;
-  const messages = await fetchTicketMessages(channel, 500, db, ticket.id);
+  insertMessages();
+  return getTicketMessages(db, ticket.id);
+}
+
+async function archiveTicketTranscript(guild, ticket, db) {
+  const messages = await importLegacyTicketHistory(guild, ticket, db);
   const retentionDays = Number(getSetting(db, guild.id, "ticket_retention_days")) || 365;
   const saved = db.prepare(`
     INSERT INTO ticket_transcripts (ticket_id, guild_id, content, message_count, expires_at)
@@ -173,164 +168,7 @@ async function archiveTicketTranscript(guild, ticket, db) {
       message_count = excluded.message_count, archived_at = datetime('now'),
       expires_at = excluded.expires_at
   `).run(ticket.id, guild.id, JSON.stringify(messages), messages.length, `+${retentionDays} days`);
-  return { messages, channel, transcriptId: saved.lastInsertRowid };
-}
-
-async function getTicketWebhook(channel, ticketId, db) {
-  const saved = db.prepare("SELECT webhook_id, webhook_token FROM ticket_webhooks WHERE ticket_id = ?")
-    .get(ticketId);
-  if (saved) return { ...saved, webhook_token: decryptWebhookToken(saved.webhook_token) };
-  const botPermissions = channel.permissionsFor?.(channel.guild.members.me);
-  if (!channel.createWebhook || (botPermissions && !botPermissions.has(PermissionFlagsBits.ManageWebhooks))) {
-    throw new Error("O bot precisa da permissão Gerenciar Webhooks para enviar mensagens identificadas nos tickets.");
-  }
-  const webhook = await channel.createWebhook({
-    name: `NineX Ticket #${ticketId}`,
-    reason: `Mensagens autenticadas do atendimento #${ticketId}`,
-  });
-  try {
-    db.prepare(`
-      INSERT INTO ticket_webhooks (ticket_id, webhook_id, webhook_token) VALUES (?, ?, ?)
-    `).run(ticketId, webhook.id, encryptWebhookToken(webhook.token));
-    return { webhook_id: webhook.id, webhook_token: webhook.token };
-  } catch (error) {
-    await webhook.delete("Webhook duplicado após uma criação concorrente").catch((deleteError) =>
-      console.error(`Falha ao remover webhook duplicado do ticket #${ticketId}:`, deleteError));
-    const existing = db.prepare("SELECT webhook_id, webhook_token FROM ticket_webhooks WHERE ticket_id = ?")
-      .get(ticketId);
-    if (existing) return existing;
-    throw error;
-  }
-}
-
-function ticketMessageIdentity(channel, actor, actorType) {
-  const isStaff = actorType === "staff";
-  const identity = isStaff ? channel.guild?.client?.user : actor;
-  const actorName = isStaff
-    ? "Equipe NineX"
-    : actor.globalName || actor.displayName || actor.username || actor.tag || actor.id;
-  const avatarUrl = typeof identity?.displayAvatarURL === "function"
-    ? identity.displayAvatarURL({ size: 128, extension: "png" })
-    : typeof identity?.avatarURL === "string" ? identity.avatarURL : undefined;
-  return { actorName, avatarUrl };
-}
-
-async function sendTicketMessage({ channel, ticketId, db, actor, actorType, content, attachments = [] }) {
-  const savedWebhook = await getTicketWebhook(channel, ticketId, db);
-  const webhook = new WebhookClient({ id: savedWebhook.webhook_id, token: savedWebhook.webhook_token });
-  const { actorName, avatarUrl } = ticketMessageIdentity(channel, actor, actorType);
-  try {
-    const sent = await webhook.send({
-      content: content || (attachments.length ? "Arquivos enviados pelo atendimento." : ""),
-      username: actorName.slice(0, 80),
-      ...(avatarUrl ? { avatarURL: avatarUrl } : {}),
-      files: attachments.map((file) => ({ attachment: file.path, name: file.discordName })),
-      allowedMentions: { parse: [] },
-      wait: true,
-    });
-    const actorId = actor.id || actor.user?.id;
-    if (actorId) {
-      db.prepare(`
-        INSERT OR REPLACE INTO ticket_message_actors
-          (discord_message_id, ticket_id, actor_id, actor_name, actor_type, avatar_url)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(sent.id, ticketId, actorId, actorName, actorType, avatarUrl || null);
-    }
-    return sent;
-  } finally {
-    webhook.destroy();
-  }
-}
-
-async function postTicketChannelEvent(guild, ticket, actor, title, detail = "") {
-  if (!ticket.channel_id) return null;
-  const channel = await guild.channels.fetch(ticket.channel_id).catch((error) => {
-    if (error.code === 10003) return null;
-    throw error;
-  });
-  if (!channel?.isTextBased()) return null;
-  const actorName = actor?.tag || actor?.globalName || actor?.username || actor?.user?.tag || "NineX";
-  const lines = [`**NineX · Atendimento #${ticket.id} · ${title}**`, `Responsável: ${actorName}`];
-  if (detail) lines.push(detail.slice(0, 1000));
-  return channel.send({ content: lines.join("\n"), allowedMentions: { parse: [] } });
-}
-
-async function enforceTicketChannelPermissions(guild, ticket, db) {
-  if (!ticket.channel_id) return null;
-  const channel = await guild.channels.fetch(ticket.channel_id).catch((error) => {
-    if (error.code === 10003) return null;
-    throw error;
-  });
-  if (!channel?.permissionOverwrites) return null;
-  const botId = guild.members.me?.id || guild.client?.user?.id;
-  await channel.permissionOverwrites.edit(guild.id, {
-    ViewChannel: false,
-    SendMessages: false,
-    AttachFiles: false,
-  }, `Canal somente leitura do atendimento #${ticket.id}`);
-  await channel.permissionOverwrites.edit(ticket.requester_id, {
-    ViewChannel: true,
-    ReadMessageHistory: true,
-    SendMessages: false,
-    AttachFiles: false,
-  }, `Solicitante somente leitura no atendimento #${ticket.id}`);
-  if (botId) {
-    await channel.permissionOverwrites.edit(botId, {
-      ViewChannel: true,
-      SendMessages: true,
-      ReadMessageHistory: true,
-      AttachFiles: true,
-      ManageChannels: true,
-      ManageWebhooks: true,
-    }, `Permitir sincronização do bot no atendimento #${ticket.id}`);
-  }
-  const category = getTicketCategory(db, guild.id, ticket.category);
-  const staffIds = ticketRoleIds(db, guild.id, category).filter((id) => guild.roles.cache.has(id));
-  for (const roleId of staffIds) {
-    await channel.permissionOverwrites.edit(roleId, {
-      ViewChannel: true,
-      ReadMessageHistory: true,
-      SendMessages: false,
-      AttachFiles: false,
-    }, `Equipe somente leitura no atendimento #${ticket.id}`);
-  }
-  const protectedIds = new Set([guild.id, ticket.requester_id, botId, ...staffIds].filter(Boolean));
-  for (const overwrite of channel.permissionOverwrites.cache.values()) {
-    if (protectedIds.has(overwrite.id)) continue;
-    if (overwrite.allow.has(PermissionFlagsBits.SendMessages)
-      || overwrite.allow.has(PermissionFlagsBits.AttachFiles)) {
-      await channel.permissionOverwrites.edit(overwrite.id, {
-        SendMessages: false,
-        AttachFiles: false,
-      }, `Restringir escrita no atendimento #${ticket.id}`);
-    }
-  }
-  return channel;
-}
-
-async function updateTicketControlMessage(channel, ticket, disabled) {
-  if (!ticket.control_message_id || !channel?.messages) return;
-  const message = await channel.messages.fetch(ticket.control_message_id).catch((error) => {
-    if (error.code === 10008) return null;
-    throw error;
-  });
-  if (message) await message.edit({ components: [ticketControls(ticket.id, disabled)] });
-}
-
-async function updateTicketRatingMessage(guild, ticket, content) {
-  if (!ticket.rating_message_id || !ticket.rating_dm_channel_id) return;
-  const dmChannel = await guild.client.channels.fetch(ticket.rating_dm_channel_id);
-  if (!dmChannel?.messages) return;
-  const message = await dmChannel.messages.fetch(ticket.rating_message_id).catch((error) => {
-    if (error.code === 10008) return null;
-    throw error;
-  });
-  if (message) {
-    await message.edit({
-      content,
-      components: [ticketRatingControls(ticket.id, true)],
-    });
-  }
+  return { messages, channel: null, transcriptId: saved.lastInsertRowid };
 }
 
 async function openTicket({
@@ -355,224 +193,72 @@ async function openTicket({
     throw Object.assign(new Error("Prioridade de atendimento inválida."), { status: 400 });
   }
   const existing = db.prepare(`
-    SELECT id, channel_id FROM tickets
+    SELECT id FROM tickets
     WHERE guild_id = ? AND requester_id = ? AND status = 'open'
     ORDER BY id DESC LIMIT 1
   `).get(guild.id, requester.id);
-  if (existing) {
-    const existingChannel = existing.channel_id
-      ? await guild.channels.fetch(existing.channel_id).catch((error) => {
-        if (error.code === 10003) return null;
-        throw error;
-      })
-      : null;
-    const isPrivate = existingChannel?.permissionOverwrites.cache
-      .get(guild.id)?.deny.has(PermissionFlagsBits.ViewChannel);
-    if (existingChannel && isPrivate) return { existing: true, id: existing.id, channel: existingChannel };
-    db.prepare("UPDATE tickets SET status = 'closed', closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
-      .run(existing.id);
-    recordActivity({
-      guildId: guild.id,
-      actorId: "SYSTEM",
-      actorTag: "NineX",
-      targetId: requester.id,
-      targetTag: requester.tag,
-      action: "ticket_close",
-      reason: `Atendimento #${existing.id} encerrado automaticamente: canal removido do Discord.`,
-    });
-  }
-
-  const botMember = guild.members.me;
-  if (!botMember?.permissions.has(PermissionFlagsBits.ManageChannels)
-    || !botMember.permissions.has(PermissionFlagsBits.ManageWebhooks)) {
-    throw new Error("O bot precisa das permissões Gerenciar Canais e Gerenciar Webhooks para criar tickets sincronizados.");
-  }
-
-  const discordParentCategoryId = getSetting(db, guild.id, "ticket_category_id");
-  let parent;
-  if (discordParentCategoryId) {
-    parent = await guild.channels.fetch(discordParentCategoryId);
-    if (!parent || parent.type !== ChannelType.GuildCategory) {
-      throw new Error("A categoria de tickets configurada não existe mais. Atualize as configurações do servidor.");
-    }
-  }
-
-  const overwrites = [
-    {
-      id: guild.id,
-      deny: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.AttachFiles,
-      ],
-    },
-    {
-      id: requester.id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.ReadMessageHistory,
-      ],
-      deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles],
-    },
-    {
-      id: botMember.id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.SendMessages,
-        PermissionFlagsBits.ReadMessageHistory,
-        PermissionFlagsBits.ManageChannels,
-        PermissionFlagsBits.ManageWebhooks,
-        PermissionFlagsBits.AttachFiles,
-      ],
-    },
-    ...ticketRoleIds(db, guild.id, category).filter((id) => guild.roles.cache.has(id)).map((id) => ({
-      id,
-      allow: [
-        PermissionFlagsBits.ViewChannel,
-        PermissionFlagsBits.ReadMessageHistory,
-      ],
-      deny: [PermissionFlagsBits.SendMessages, PermissionFlagsBits.AttachFiles],
-    })),
-  ];
-  const safeName = requester.username.toLowerCase()
-    .replace(/[^a-z0-9-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 40) || "membro";
-  const channel = await guild.channels.create({
-    name: `ticket-${safeName}`,
-    type: ChannelType.GuildText,
-    parent: parent?.id,
-    topic: `Ticket ${category.name} · ${requester.tag} (${requester.id}) · ${subject}`,
-    permissionOverwrites: overwrites,
-    reason: `Ticket solicitado por ${requester.tag} (${requester.id})`,
-  });
+  if (existing) return { existing: true, id: existing.id };
 
   let ticketId;
-  try {
-    const createRecord = db.transaction(() => {
-      const result = db.prepare(`
-        INSERT INTO tickets
-          (guild_id, channel_id, subject, requester_id, requester_tag, category, priority, conversation_status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'waiting_staff')
-      `).run(guild.id, channel.id, subject, requester.id, requester.tag, category.id, priority);
-      ticketId = Number(result.lastInsertRowid);
-      recordActivity({
-        guildId: guild.id,
-        actorId: requester.id,
-        actorTag: requester.tag,
-        targetId: String(ticketId),
-        targetTag: `Atendimento #${ticketId} · ${subject}`,
-        action: "ticket_open",
-        reason: `Atendimento privado aberto no portal ou Discord · ${category.name} · prioridade ${priority}.`,
-      });
-    });
-    createRecord();
-    const intro = await channel.send({
-      content: `<@${requester.id}> seu atendimento foi aberto.\n**Categoria:** ${category.name} · **Prioridade:** ${priority === "urgent" ? "Urgente" : priority === "high" ? "Alta" : "Normal"}${description ? "" : "\nA equipe responderá por aqui."}`,
-      allowedMentions: { users: [requester.id] },
-      components: [ticketControls(ticketId)],
-    });
-    db.prepare("UPDATE tickets SET control_message_id = ? WHERE id = ?").run(intro.id, ticketId);
-    const createdTicket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(ticketId);
-    await enforceTicketChannelPermissions(guild, createdTicket, db);
-    let submissionMessageId = null;
+  let submissionMessageId = null;
+  const createRecord = db.transaction(() => {
+    const result = db.prepare(`
+      INSERT INTO tickets
+        (guild_id, subject, requester_id, requester_tag, category, priority,
+          conversation_status, legacy_history_imported)
+      VALUES (?, ?, ?, ?, ?, ?, 'waiting_staff', 1)
+    `).run(guild.id, subject, requester.id, requester.tag, category.id, priority);
+    ticketId = Number(result.lastInsertRowid);
     if (description || attachments.length) {
-      const submission = await sendTicketMessage({
-        channel,
+      submissionMessageId = addTicketMessage(db, {
         ticketId,
-        db,
-        actor: requester,
-        actorType: "member",
+        authorId: requester.id,
+        authorTag: requester.tag,
+        authorType: "member",
         content: description.slice(0, 2000),
-        attachments,
       });
-      submissionMessageId = submission.id;
     }
-    return { existing: false, id: ticketId, channel, submissionMessageId };
-  } catch (error) {
-    if (ticketId) {
-      db.transaction(() => {
-        db.prepare("UPDATE tickets SET status = 'closed', closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
-          .run(ticketId);
-        recordActivity({
-          guildId: guild.id,
-          actorId: "SYSTEM",
-          actorTag: "NineX",
-          targetId: String(ticketId),
-          targetTag: `Atendimento #${ticketId} · ${subject}`,
-          action: "ticket_close",
-          reason: "Atendimento fechado automaticamente após falha ao inicializar o canal.",
-        });
-      })();
-    }
-    await channel.delete("Falha ao registrar ou inicializar o ticket").catch((deleteError) =>
-      console.error("Falha ao remover canal de ticket não inicializado:", deleteError));
-    throw error;
-  }
-}
-
-async function updateTicketChannel(guild, ticket, status, db) {
-  const channel = await enforceTicketChannelPermissions(guild, ticket, db);
-  if (!channel) return null;
-  await updateTicketControlMessage(channel, ticket, status !== "open");
-  return channel;
+    recordActivity({
+      guildId: guild.id,
+      actorId: requester.id,
+      actorTag: requester.tag,
+      targetId: String(ticketId),
+      targetTag: `Atendimento #${ticketId} · ${subject}`,
+      action: "ticket_open",
+      reason: `Atendimento aberto pelo portal · ${category.name} · prioridade ${priority}.`,
+    });
+  });
+  createRecord();
+  return { existing: false, id: ticketId, submissionMessageId };
 }
 
 async function setTicketStatus({ guild, ticket, status, db, actor, reason = "" }) {
   if (!["waiting_staff", "waiting_member", "resolved"].includes(status)) {
     throw Object.assign(new Error("Estado de atendimento inválido."), { status: 400 });
   }
-  const closing = ticket.status === "open" && ticket.conversation_status === "resolved"
-    && ticket.rating_deadline;
-  if ((status === "resolved" && (ticket.status === "closed" || closing))
+  if ((status === "resolved" && ticket.status === "closed")
     || (status !== "resolved" && ticket.status === "open" && ticket.conversation_status === status)) {
     throw Object.assign(new Error("O atendimento já está nesse estado."), { status: 409 });
   }
   const isClosing = status === "resolved";
-  const channel = await updateTicketChannel(guild, ticket, isClosing ? "closed" : "open", db);
   if (isClosing) {
-    await postTicketChannelEvent(
-      guild,
-      ticket,
-      actor,
-      "Encerramento iniciado",
-      `${reason ? `Motivo: ${reason.slice(0, 500)} · ` : ""}A avaliação será enviada por DM. O ticket será fechado em 30 segundos.`,
-    );
     db.prepare(`
       UPDATE tickets
-      SET status = 'open', conversation_status = 'resolved',
-        rating_deadline = datetime('now', '+30 seconds'), closed_at = NULL,
-        archived_at = datetime('now'), resolution_reason = ?, updated_at = datetime('now'),
+      SET status = 'closed', conversation_status = 'resolved',
+        rating_deadline = NULL, closed_at = datetime('now'), archived_at = datetime('now'),
+        resolution_reason = ?, updated_at = datetime('now'),
         alert_sent_at = NULL
       WHERE id = ? AND guild_id = ? AND status = 'open'
     `).run(reason || null, ticket.id, guild.id);
   } else {
-    if (ticket.rating_deadline) {
-      try {
-        await updateTicketRatingMessage(
-          guild,
-          ticket,
-          `O atendimento #${ticket.id} foi reaberto. A avaliação anterior foi cancelada.`,
-        );
-      } catch (error) {
-        console.error(`Falha ao cancelar a avaliação anterior do atendimento #${ticket.id}:`, error);
-      }
-    }
     db.prepare(`
       UPDATE tickets
       SET status = 'open', conversation_status = ?, closed_at = NULL, archived_at = NULL,
         rating_deadline = NULL, rating_message_id = NULL, rating_dm_channel_id = NULL,
-        resolution_reason = NULL, updated_at = datetime('now'), alert_sent_at = NULL
+        rating = NULL, rating_comment = NULL, resolution_reason = NULL,
+        updated_at = datetime('now'), alert_sent_at = NULL
       WHERE id = ? AND guild_id = ?
     `).run(status, ticket.id, guild.id);
-    await postTicketChannelEvent(
-      guild,
-      ticket,
-      actor,
-      status === "waiting_staff" ? "Atendimento reaberto" : "Estado atualizado",
-      status === "waiting_staff" ? "A equipe continuará o atendimento." : "O atendimento aguarda uma resposta do membro.",
-    );
   }
   if (actor) {
     recordActivity({
@@ -582,94 +268,12 @@ async function setTicketStatus({ guild, ticket, status, db, actor, reason = "" }
       targetId: ticket.requester_id,
       targetTag: `Atendimento #${ticket.id} · ${ticket.subject}`,
       action: isClosing ? "ticket_close" : "ticket_reopen",
-      reason: `Atendimento ${isClosing ? "resolvido; avaliação disponível por DM durante 30 segundos" : status === "waiting_staff" ? "aguardando equipe" : "aguardando membro"}.`,
+      reason: isClosing
+        ? `Atendimento fechado; avaliação disponível no portal.${reason ? ` Motivo: ${reason.slice(0, 500)}` : ""}`
+        : status === "waiting_staff" ? "aguardando equipe" : "aguardando membro",
     });
   }
-  let ratingDmSent = false;
-  if (isClosing) {
-    try {
-      const requester = await guild.client.users.fetch(ticket.requester_id);
-      const dm = await requester.send({
-        content: `Como foi o atendimento #${ticket.id}? Avalie em até 30 segundos:`,
-        components: [ticketRatingControls(ticket.id)],
-        allowedMentions: { parse: [] },
-      });
-      db.prepare(`
-        UPDATE tickets SET rating_message_id = ?, rating_dm_channel_id = ? WHERE id = ?
-      `).run(dm.id, dm.channel.id, ticket.id);
-      ratingDmSent = true;
-    } catch (error) {
-      console.error(`Não foi possível enviar a avaliação do atendimento #${ticket.id} por DM:`, error);
-    }
-    await archiveTicketTranscript(guild, db.prepare("SELECT * FROM tickets WHERE id = ?").get(ticket.id), db);
-  }
-  return { status, closed: false, closing: isClosing, ratingDmSent, channel };
-}
-
-async function addTicketParticipant(guild, ticket, userId) {
-  const channel = ticket.channel_id
-    ? await guild.channels.fetch(ticket.channel_id).catch((error) => {
-      if (error.code === 10003) return null;
-      throw error;
-    })
-    : null;
-  if (!channel) throw new Error("O canal deste atendimento não está mais disponível.");
-  const member = await guild.members.fetch(userId);
-  await channel.permissionOverwrites.edit(member.id, {
-    ViewChannel: true,
-    ReadMessageHistory: true,
-    SendMessages: false,
-    AttachFiles: false,
-  }, `Adicionado ao atendimento #${ticket.id}`);
-  return member;
-}
-
-async function routeTicketChannel(guild, ticket, categoryId, db) {
-  const category = getTicketCategory(db, guild.id, categoryId);
-  if (!category) throw Object.assign(new Error("Categoria de encaminhamento inválida."), { status: 400 });
-  const channel = ticket.channel_id
-    ? await guild.channels.fetch(ticket.channel_id).catch((error) => {
-      if (error.code === 10003) return null;
-      throw error;
-    })
-    : null;
-  if (!channel?.permissionOverwrites) {
-    throw Object.assign(new Error("O canal deste atendimento não está mais disponível."), { status: 410 });
-  }
-  const oldCategory = getTicketCategory(db, guild.id, ticket.category);
-  const previousRoleIds = ticketRoleIds(db, guild.id, oldCategory);
-  const nextRoleIds = ticketRoleIds(db, guild.id, category);
-  for (const roleId of previousRoleIds) {
-    if (!nextRoleIds.includes(roleId) && guild.roles.cache.has(roleId)) {
-      await channel.permissionOverwrites.edit(roleId, { ViewChannel: false },
-        `Removido do encaminhamento do ticket #${ticket.id}`);
-    }
-  }
-  for (const roleId of nextRoleIds) {
-    if (guild.roles.cache.has(roleId)) {
-      await channel.permissionOverwrites.edit(roleId, {
-        ViewChannel: true,
-        ReadMessageHistory: true,
-        SendMessages: false,
-        AttachFiles: false,
-      }, `Encaminhado para ${category.name} no ticket #${ticket.id}`);
-    }
-  }
-  await enforceTicketChannelPermissions(guild, ticket, db);
-  if (typeof channel.setTopic === "function") {
-    await channel.setTopic(
-      `Ticket ${category.name} · ${ticket.requester_tag} (${ticket.requester_id}) · ${ticket.subject}`,
-      `Ticket #${ticket.id} encaminhado`,
-    );
-  }
-  return category;
-}
-
-async function syncAllTicketChannels(guild, db) {
-  const tickets = db.prepare("SELECT * FROM tickets WHERE guild_id = ? AND channel_id IS NOT NULL")
-    .all(guild.id);
-  for (const ticket of tickets) await enforceTicketChannelPermissions(guild, ticket, db);
-  return tickets.length;
+  return { status, closed: isClosing, closing: false, ratingDmSent: false, channel: null };
 }
 
 async function processPendingTicketClosures(guild, db) {
@@ -684,39 +288,9 @@ async function processPendingTicketClosures(guild, db) {
     `).all(guild.id);
     const finalized = [];
     for (const ticket of tickets) {
-      let channel = null;
-      if (ticket.channel_id) {
-        channel = await guild.channels.fetch(ticket.channel_id).catch((error) => {
-          if (error.code === 10003) return null;
-          throw error;
-        });
-      }
-      if (channel?.isTextBased()) {
-        try {
-          await channel.send({
-            content: `**NineX · Atendimento #${ticket.id} · Fechado**\nO prazo de avaliação terminou.`,
-            allowedMentions: { parse: [] },
-          });
-          await enforceTicketChannelPermissions(guild, ticket, db);
-        } catch (error) {
-          console.error(`Falha ao publicar o fechamento do atendimento #${ticket.id} no Discord:`, error);
-        }
-      }
-      if (ticket.rating_message_id && ticket.rating_dm_channel_id) {
-        try {
-          await updateTicketRatingMessage(
-            guild,
-            ticket,
-            ticket.rating
-              ? `Obrigado por avaliar o atendimento #${ticket.id}: ${ticket.rating}/5.`
-              : `O prazo para avaliar o atendimento #${ticket.id} terminou.`,
-          );
-        } catch (error) {
-          console.error(`Falha ao desativar a avaliação por DM do atendimento #${ticket.id}:`, error);
-        }
-      }
       const result = db.prepare(`
-        UPDATE tickets SET status = 'closed', closed_at = datetime('now'), updated_at = datetime('now')
+        UPDATE tickets SET status = 'closed', closed_at = datetime('now'), rating_deadline = NULL,
+          rating_message_id = NULL, rating_dm_channel_id = NULL, updated_at = datetime('now')
         WHERE id = ? AND guild_id = ? AND status = 'open' AND conversation_status = 'resolved'
           AND rating_deadline <= datetime('now')
       `).run(ticket.id, guild.id);
@@ -728,7 +302,7 @@ async function processPendingTicketClosures(guild, db) {
         targetId: ticket.requester_id,
         targetTag: `Atendimento #${ticket.id} · ${ticket.subject}`,
         action: "ticket_closed",
-        reason: "Janela de avaliação de 30 segundos encerrada.",
+        reason: "Atendimento fechado; avaliação disponível no portal.",
       });
       finalized.push(ticket.id);
     }
@@ -740,21 +314,14 @@ async function processPendingTicketClosures(guild, db) {
 
 module.exports = {
   DEFAULT_TICKET_CATEGORIES,
-  addTicketParticipant,
+  addTicketMessage,
   archiveTicketTranscript,
-  enforceTicketChannelPermissions,
   fetchTicketMessages,
   getTicketCategories,
   getTicketCategory,
+  getTicketMessages,
+  importLegacyTicketHistory,
   openTicket,
-  postTicketChannelEvent,
   processPendingTicketClosures,
-  routeTicketChannel,
-  sendTicketMessage,
   setTicketStatus,
-  syncAllTicketChannels,
-  ticketControls,
-  ticketMessageIdentity,
-  ticketRatingControls,
-  updateTicketChannel,
 };

@@ -82,7 +82,8 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     closed_at TEXT,
-    archived_at TEXT
+    archived_at TEXT,
+    legacy_history_imported INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS tickets_guild_status ON tickets(guild_id, status, updated_at DESC);
   CREATE TABLE IF NOT EXISTS ticket_notes (
@@ -93,6 +94,19 @@ db.exec(`
     note TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS ticket_messages (
+    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    author_id TEXT NOT NULL,
+    author_tag TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('member', 'staff')),
+    content TEXT NOT NULL DEFAULT '',
+    attachments TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS ticket_messages_thread
+    ON ticket_messages(ticket_id, sequence);
   CREATE TABLE IF NOT EXISTS ticket_transcripts (
     ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
     guild_id TEXT NOT NULL,
@@ -115,7 +129,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS ticket_attachments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
-    discord_message_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
     uploader_id TEXT NOT NULL,
     original_name TEXT NOT NULL,
     content_type TEXT NOT NULL,
@@ -124,7 +138,7 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS ticket_attachments_thread
-    ON ticket_attachments(ticket_id, discord_message_id, id);
+    ON ticket_attachments(ticket_id, message_id, id);
   CREATE TABLE IF NOT EXISTS ticket_webhooks (
     ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
     webhook_id TEXT NOT NULL,
@@ -422,8 +436,17 @@ for (const [column, definition] of [
   ["rating_message_id", "TEXT"],
   ["rating_dm_channel_id", "TEXT"],
   ["control_message_id", "TEXT"],
+  ["legacy_history_imported", "INTEGER NOT NULL DEFAULT 0"],
 ]) {
   if (!ticketColumns.has(column)) db.exec(`ALTER TABLE tickets ADD COLUMN ${column} ${definition}`);
 }
+
+const ticketAttachmentColumns = new Set(db.pragma("table_info(ticket_attachments)").map((column) => column.name));
+if (!ticketAttachmentColumns.has("message_id")) {
+  db.exec("ALTER TABLE ticket_attachments ADD COLUMN message_id TEXT NOT NULL DEFAULT ''");
+  db.exec("UPDATE ticket_attachments SET message_id = discord_message_id WHERE message_id = ''");
+}
+db.exec(`CREATE INDEX IF NOT EXISTS ticket_attachments_by_message
+  ON ticket_attachments(ticket_id, message_id, id)`);
 
 module.exports = db;

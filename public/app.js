@@ -75,7 +75,7 @@ const pageTitles = {
   staff: ["Equipe", "Cargos e integrantes da equipe com acesso ao painel."],
   roles: ["Cargos e permissões", "Defina acessos e hierarquia sem ultrapassar seu próprio nível."],
   activity: ["Atividade da equipe", "Ações registradas por responsáveis da equipe."],
-  tickets: ["Central de suporte", "Atendimentos sincronizados entre o painel e o bot Discord."],
+  tickets: ["Central de suporte", "Atendimentos privados gerenciados pelo site."],
   appeals: ["Apelações", "Revise contestações de punições enviadas pelos membros."],
   reports: ["Atendimento de denúncias", "Converse com membros e acompanhe os relatos enviados ao servidor."],
   admin: ["Painel administrativo", "Resumo operacional e atalhos para as configurações principais."],
@@ -854,10 +854,10 @@ function ticketChatMessageMarkup(message) {
 }
 
 function ticketChatHistoryMarkup(detail) {
-  const { messages, channelAvailable, transcriptExpired } = detail;
+  const { messages, transcriptExpired } = detail;
   return messages.length
     ? messages.map(ticketChatMessageMarkup).join("")
-    : `<div class="ticket-chat-empty ticket-chat-empty-inline"><strong>${transcriptExpired ? "A transcrição expirou" : channelAvailable ? "Conversa iniciada" : "Canal indisponível"}</strong><p>${transcriptExpired ? "O canal original ainda pode estar disponível no Discord." : channelAvailable ? "Envie uma mensagem para começar a conversa." : "O canal do Discord foi removido ou não está mais disponível."}</p></div>`;
+    : `<div class="ticket-chat-empty ticket-chat-empty-inline"><strong>${transcriptExpired ? "A transcrição expirou" : "Conversa iniciada"}</strong><p>${transcriptExpired ? "A cópia desta conversa expirou conforme a retenção configurada." : "Envie uma mensagem para começar a conversa."}</p></div>`;
 }
 
 function ticketChatMarkup(detail, settings, loadError = "") {
@@ -869,7 +869,6 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   const closing = !closed && ticket.conversation_status === "resolved";
   const macros = (settings?.macros || []).map((macro) => `<button class="button small" type="button" data-ticket-macro="${macro.id}">${escapeHtml(macro.name)}</button>`).join("");
   const category = settings?.categories?.find((item) => item.id === ticket.category)?.name || ticket.category;
-  const discordUrl = ticket.channel_id ? `https://discord.com/channels/${state.guild.id}/${ticket.channel_id}` : "";
   const statusClass = closed ? "" : closing || ticket.conversation_status === "waiting_staff" ? "amber" : "green";
   const internalNotes = notes.length
     ? `<details class="ticket-chat-notes"><summary>Notas internas <span>${notes.length}</span></summary>${notes.map((item) => `<p><span>${escapeHtml(item.actor_tag)} · ${formatDate(item.created_at)}</span>${escapeHtml(item.note)}</p>`).join("")}</details>`
@@ -880,11 +879,11 @@ function ticketChatMarkup(detail, settings, loadError = "") {
 
   return `<header class="ticket-chat-header">
     <div class="ticket-chat-title"><span class="eyebrow">ATENDIMENTO #${ticket.id}</span><h2>${escapeHtml(ticket.subject)}</h2><p>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</p></div>
-    <div class="ticket-chat-header-actions"><span class="badge ${statusClass}">${ticketStatusLabel(ticket)}</span><button class="button small" type="button" id="ticket-export">Transcrição</button>${discordUrl ? `<a class="button small" href="${escapeHtml(discordUrl)}" target="_blank" rel="noopener noreferrer">Discord ${icon("arrow")}</a>` : ""}<button class="icon-button" type="button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button>${openActions}</div>
+    <div class="ticket-chat-header-actions"><span class="badge ${statusClass}">${ticketStatusLabel(ticket)}</span><button class="button small" type="button" id="ticket-export">Transcrição</button><button class="icon-button" type="button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button>${openActions}</div>
   </header>
   <div class="ticket-chat-controls">
     <span class="badge">${escapeHtml(category)}</span><span class="badge ${ticket.priority === "urgent" ? "red" : ticket.priority === "high" ? "amber" : ""}">${ticket.priority === "urgent" ? "Urgente" : ticket.priority === "high" ? "Alta" : "Normal"}</span>
-    ${!closed && !closing ? `<label>Prioridade<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Estado<select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Categoria<select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${(settings?.categories || []).map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>` : `<span class="subtle-copy">${closing ? `${ticket.rating_message_id ? "Avaliação enviada por DM" : "DM de avaliação indisponível"} · fechamento em ${formatDate(ticket.rating_deadline)}` : ticket.rating ? `Avaliação do membro: ${ticket.rating}/5` : "Atendimento encerrado"}</span>`}
+    ${!closed && !closing ? `<label>Prioridade<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Estado<select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select></label><label>Categoria<select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${(settings?.categories || []).map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>` : `<span class="subtle-copy">${closing ? "Atendimento sendo finalizado" : ticket.rating ? `Avaliação do membro: ${ticket.rating}/5` : "Atendimento encerrado"}</span>`}
     ${ticket.assignee_tag ? `<span class="subtle-copy ticket-chat-assignee">Responsável: ${escapeHtml(ticket.assignee_tag)}</span>` : ""}
   </div>
   <div class="ticket-chat-messages" id="ticket-chat-messages">${ticketChatHistoryMarkup(detail)}</div>
@@ -892,13 +891,13 @@ function ticketChatMarkup(detail, settings, loadError = "") {
   ${closed
     ? `<div class="report-closed-note">${transcriptExpired ? "A transcrição expirou conforme a retenção configurada." : "Atendimento encerrado. Reabra para continuar respondendo."}</div>`
     : closing
-      ? `<div class="report-closed-note">${ticket.rating_message_id ? "A avaliação foi enviada ao membro por DM." : "Não foi possível enviar a avaliação por DM."} O ticket será fechado ao fim da janela de 30 segundos.</div>`
+      ? `<div class="report-closed-note">A equipe está finalizando este atendimento. A avaliação ficará disponível no portal após o encerramento.</div>`
       : `<form id="ticket-staff-reply" class="ticket-staff-reply">
     ${macros ? `<div class="toolbar ticket-macro-buttons">${macros}</div>` : ""}
     <textarea class="textarea" name="message" maxlength="2000" placeholder="Escreva uma resposta..."></textarea>
     <div class="ticket-staff-attachment-field"><button type="button" class="report-attach-button" id="ticket-staff-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-staff-files" type="file" accept="${[...TICKET_UPLOAD_TYPES].join(",")}" multiple hidden><span class="subtle-copy">Enter envia · Shift+Enter quebra linha · até 5 arquivos</span></div>
     <div id="ticket-staff-file-list" class="report-file-list"></div>
-    <div class="settings-footer"><span class="subtle-copy">A resposta também será enviada ao canal privado no Discord.</span><button class="button primary" type="submit">Enviar resposta</button></div>
+    <div class="settings-footer"><span class="subtle-copy">A resposta ficará disponível para o membro no portal.</span><button class="button primary" type="submit">Enviar resposta</button></div>
   </form>`}`;
 }
 
@@ -989,7 +988,7 @@ function bindTicketChat(detail, settings) {
       payload.set("message", textarea.value);
       for (const file of selectedFiles) payload.append("attachments", file);
       await api(`/api/tickets/${ticket.id}/reply`, { method: "POST", body: payload });
-      toast("Resposta enviada ao membro e ao Discord.");
+      toast("Resposta enviada ao membro.");
       textarea.value = "";
       selectedFiles = [];
       renderFiles();
@@ -998,7 +997,7 @@ function bindTicketChat(detail, settings) {
         await refreshTicketConversation(ticket.id);
       } catch (error) {
         console.error("Resposta enviada, mas não foi possível atualizar a conversa:", error);
-        toast("Resposta enviada. A conversa será atualizada quando sincronizar.", "error");
+        toast("Resposta enviada. A conversa será atualizada automaticamente.", "error");
       }
       button.disabled = false;
     } catch (error) {
@@ -1167,7 +1166,7 @@ async function renderTicketSettings() {
   const data = await api("/api/tickets/settings");
   document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}
     <div class="ticket-tabs"><button class="button" data-ticket-tab="queue">Fila de atendimento</button><button class="button primary" data-ticket-tab="settings">Categorias e respostas</button><a class="button" href="/ticket" target="_blank" rel="noopener noreferrer">Portal do membro ${icon("arrow")}</a></div>
-    <div class="ticket-settings-grid"><section class="card content-card"><div class="card-heading"><div><h2>Roteamento e prazos</h2><p>Defina categorias, cargos que recebem cada caso e o tempo de alerta.</p></div><button class="button small" id="ticket-add-category">${icon("plus")} Categoria</button></div>
+    <div class="ticket-settings-grid"><section class="card content-card"><div class="card-heading"><div><h2>Roteamento e prazos</h2><p>Defina categorias, cargos responsáveis e o SLA de primeira resposta.</p></div><button class="button small" id="ticket-add-category">${icon("plus")} Categoria</button></div>
       <form id="ticket-categories-form" class="settings-form"><div id="ticket-category-editor">${data.categories.map((category, index) => `<div class="ticket-category-row" data-category-row>
         <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9-]{2,32}" required></label>
         <label class="field"><span>Nome exibido</span><input class="input" name="categoryName" value="${escapeHtml(category.name)}" maxlength="48" required></label>
@@ -1808,7 +1807,7 @@ async function ticketOperation(id, operation) {
   try {
     const result = await api(`/api/tickets/${id}`, { method: "PATCH", body: JSON.stringify({ operation, ...(operation === "note" ? { note } : {}) }) });
     if (result.warning) toast(result.warning, "error");
-    else if (operation === "close") toast("Avaliação enviada por DM. O ticket será fechado em 30 segundos.");
+    else if (operation === "close") toast("Ticket encerrado. A avaliação está disponível no portal do membro.");
     else toast(operation === "note" ? "Nota interna registrada." : `Atendimento ${operation === "reopen" ? "reaberto" : "assumido"}.`);
     renderTickets();
   } catch (error) { toast(error.message, "error"); }
@@ -1914,16 +1913,15 @@ function selectOptions(items, selected, emptyLabel, typeLabel) {
 
 async function renderChannels() {
   const [settings, channels] = await Promise.all([api("/api/settings"), api("/api/admin/channels")]);
-  document.querySelector("#page-content").innerHTML = `${pageHeading("channels")}<div class="admin-module-grid"><article class="card content-card"><h2 class="section-title">Auditoria e tickets</h2><p class="section-caption">Escolha onde o bot publica logs e em qual categoria cria canais de atendimento.</p><form id="channel-settings-form" class="settings-form"><div class="field"><label for="log-channel">Canal de logs</label><select class="select" name="logChannelId" id="log-channel">${selectOptions(channels.textChannels, settings.settings.log_channel_id || "", "Não enviar notificações de log", "Canal atual")}</select><small>O histórico permanece no banco mesmo quando as notificações estão desativadas.</small></div><div class="field"><label for="ticket-category">Categoria dos tickets privados</label><select class="select" name="ticketCategoryId" id="ticket-category">${selectOptions(channels.categories, settings.settings.ticket_category_id || "", "Sem categoria específica", "Categoria atual")}</select><small>O bot precisa da permissão Gerenciar Canais para criar tickets.</small></div><div class="settings-footer"><button class="button primary" type="submit">Salvar canais</button><span class="subtle-copy">${settings.updatedAt ? `Atualizado em ${formatDate(settings.updatedAt)}` : "Sem alterações recentes"}</span></div></form>${channels.canManageChannels ? "" : '<p class="admin-warning">O bot ainda não tem Gerenciar Canais; tickets não poderão ser criados até corrigir essa permissão.</p>'}</article><article class="card content-card"><h2 class="section-title">Canais disponíveis</h2><p class="section-caption">A lista inclui apenas canais onde o bot pode visualizar e enviar mensagens.</p><div class="admin-channel-list">${channels.textChannels.map((channel) => `<div class="log-line"><strong>#${escapeHtml(channel.name)}</strong><span class="subtle-copy">${escapeHtml(channel.id)}</span></div>`).join("") || emptyState("Nenhum canal disponível", "Verifique as permissões do bot no servidor.", "server")}</div></article></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("channels")}<div class="admin-module-grid"><article class="card content-card"><h2 class="section-title">Canal de auditoria</h2><p class="section-caption">Configure onde o bot publica notificações de moderação e administração. As conversas de suporte permanecem somente no site.</p><form id="channel-settings-form" class="settings-form"><div class="field"><label for="log-channel">Canal de logs</label><select class="select" name="logChannelId" id="log-channel">${selectOptions(channels.textChannels, settings.settings.log_channel_id || "", "Não enviar notificações de log", "Canal atual")}</select><small>O histórico permanece no banco mesmo quando as notificações estão desativadas.</small></div><div class="settings-footer"><button class="button primary" type="submit">Salvar canal</button><span class="subtle-copy">${settings.updatedAt ? `Atualizado em ${formatDate(settings.updatedAt)}` : "Sem alterações recentes"}</span></div></form></article><article class="card content-card"><h2 class="section-title">Canais disponíveis</h2><p class="section-caption">A lista inclui apenas canais onde o bot pode visualizar e enviar mensagens.</p><div class="admin-channel-list">${channels.textChannels.map((channel) => `<div class="log-line"><strong>#${escapeHtml(channel.name)}</strong><span class="subtle-copy">${escapeHtml(channel.id)}</span></div>`).join("") || emptyState("Nenhum canal disponível", "Verifique as permissões do bot no servidor.", "server")}</div></article></div>`;
   document.querySelector("#channel-settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     try {
       await api("/api/settings", { method: "PATCH", body: JSON.stringify({
         logChannelId: form.get("logChannelId"),
-        ticketCategoryId: form.get("ticketCategoryId"),
       }) });
-      toast("Canais administrativos atualizados.");
+      toast("Canal de auditoria atualizado.");
       renderChannels();
     } catch (error) { toast(error.message, "error"); }
   });
@@ -2001,8 +1999,6 @@ async function renderAutomation() {
           </div>
           <small>${options.canManageGuild ? "A contenção restaura automaticamente o nível de verificação anterior após 10 minutos." : "O bot precisa de Gerenciar Servidor para ativar a contenção; alertas continuam disponíveis."}</small>
           <div class="automation-separator"></div>
-          <div class="field"><label for="ticket-alert-minutes">Aviso de ticket sem resposta (minutos)</label><input class="input" type="number" id="ticket-alert-minutes" name="ticketResponseAlertMinutes" min="5" max="1440" value="${escapeHtml(saved.ticket_response_alert_minutes || "30")}" required><small>O canal de logs recebe um aviso quando uma mensagem do membro aguardar este prazo.</small></div>
-          <div class="automation-separator"></div>
           <div class="field"><label for="automod-exempt-roles">Cargos isentos da moderação automática</label><select class="select automod-role-select" id="automod-exempt-roles" name="automodExemptRoleIds" multiple size="5">${options.automodRoles.map((role) => `<option value="${escapeHtml(role.id)}" ${automodExemptRoles.has(role.id) ? "selected" : ""}>${escapeHtml(role.name)}</option>`).join("")}</select><small>Administradores e cargos staff autorizados também são sempre isentos. Use Ctrl ou Command para selecionar vários cargos.</small></div>
           <small>Membros com acesso staff e administradores são excluídos. O timeout e o responsável ficam no histórico de moderação.</small>
         </article>
@@ -2060,7 +2056,6 @@ async function renderAutomation() {
         raidJoinThreshold: Number(form.get("raidJoinThreshold")),
         raidWindowSeconds: Number(form.get("raidWindowSeconds")),
         raidLockdownEnabled: options.canManageGuild && form.get("raidLockdownEnabled") === "on",
-        ticketResponseAlertMinutes: Number(form.get("ticketResponseAlertMinutes")),
         automodExemptRoleIds: form.getAll("automodExemptRoleIds"),
         honeypotEnabled: form.get("honeypotEnabled") === "on",
         honeypotChannelId: form.get("honeypotChannelId"),
@@ -2127,12 +2122,12 @@ async function renderSettings() {
 
 async function renderIntegration() {
   const status = await api("/api/status");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("integration")}<div class="two-column"><article class="card content-card"><div class="card-heading"><div><h2>Conexão do bot</h2><p>O bot e o painel compartilham banco e serviço de auditoria.</p></div><span class="badge ${status.botConnected ? "green" : "amber"}"><span class="status-dot ${status.botConnected ? "" : "offline"}"></span>${status.botConnected ? "Conectado" : "Desconectado"}</span></div><div class="profile-section" style="margin-top:15px"><h3>Capacidades</h3><div class="role-permissions">${["OAuth2 identify", "Verificação de cargos em cada requisição", "SQLite persistente", "Comandos slash", "Ações auditadas", "AutoMod e anti-raid", "Apelações e denúncias", "Salas agendadas", "Alertas operacionais"].map((item) => `<span class="badge purple">${icon("check")}${escapeHtml(item)}</span>`).join("")}</div></div><div class="profile-section"><h3>Comandos disponíveis</h3><p class="subtle-copy">/ban · /unban · /kick · /timeout · /untimeout · /warn · /warnings · /history · /case · /modlogs · /userinfo · /staff · /appeal · /report · /ticket-open · /ticket-close · /ticket-add</p></div></article><article class="card content-card"><h2 class="section-title">Configuração segura</h2><p class="subtle-copy">Credenciais são lidas somente pelo servidor através de variáveis de ambiente e nunca são enviadas ao navegador.</p><div class="log-line"><strong>Client ID e Secret OAuth2</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Token do bot</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Chave de API interna</strong><span class="badge green">Obrigatória</span></div><div class="log-line"><strong>Segredo de sessão</strong><span class="badge green">HTTP-only · SameSite</span></div></article></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("integration")}<div class="two-column"><article class="card content-card"><div class="card-heading"><div><h2>Conexão do bot</h2><p>O bot e o painel compartilham banco e serviço de auditoria.</p></div><span class="badge ${status.botConnected ? "green" : "amber"}"><span class="status-dot ${status.botConnected ? "" : "offline"}"></span>${status.botConnected ? "Conectado" : "Desconectado"}</span></div><div class="profile-section" style="margin-top:15px"><h3>Capacidades</h3><div class="role-permissions">${["OAuth2 identify", "Verificação de cargos em cada requisição", "SQLite persistente", "Comandos slash", "Ações auditadas", "AutoMod e anti-raid", "Apelações e denúncias", "Salas agendadas", "Alertas operacionais"].map((item) => `<span class="badge purple">${icon("check")}${escapeHtml(item)}</span>`).join("")}</div></div><div class="profile-section"><h3>Comandos disponíveis</h3><p class="subtle-copy">/ban · /unban · /kick · /timeout · /untimeout · /warn · /warnings · /history · /case · /modlogs · /userinfo · /staff · /appeal · /report · /ticket · /ticket-portal</p></div></article><article class="card content-card"><h2 class="section-title">Configuração segura</h2><p class="subtle-copy">Credenciais são lidas somente pelo servidor através de variáveis de ambiente e nunca são enviadas ao navegador.</p><div class="log-line"><strong>Client ID e Secret OAuth2</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Token do bot</strong><span class="badge green">No servidor</span></div><div class="log-line"><strong>Chave de API interna</strong><span class="badge green">Obrigatória</span></div><div class="log-line"><strong>Segredo de sessão</strong><span class="badge green">HTTP-only · SameSite</span></div></article></div>`;
 }
 
 async function renderServer() {
   const summary = await api("/api/server-summary");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("server")}<div class="stats-grid"><article class="card stat-card"><div class="stat-top"><span>Membros</span><span class="stat-icon">${icon("users")}</span></div><strong class="stat-value">${formatNumber(summary.members)}</strong><div class="stat-foot">Contagem reportada pelo Discord</div></article><article class="card stat-card"><div class="stat-top"><span>Cargos staff</span><span class="stat-icon">${icon("shield")}</span></div><strong class="stat-value">${formatNumber(summary.staffRoles)}</strong><div class="stat-foot">Cargos com permissões configuradas</div></article><article class="card stat-card"><div class="stat-top"><span>Tickets abertos</span><span class="stat-icon">${icon("ticket")}</span></div><strong class="stat-value">${formatNumber(summary.openTickets)}</strong><div class="stat-foot">Atendimentos aguardando ou em andamento</div></article><article class="card stat-card"><div class="stat-top"><span>Canais</span><span class="stat-icon">${icon("server")}</span></div><strong class="stat-value">${formatNumber(summary.channels)}</strong><div class="stat-foot">Canais em cache no Discord</div></article></div><div class="admin-module-grid"><article class="card content-card"><h2 class="section-title">Servidor conectado</h2><p class="subtle-copy">${escapeHtml(summary.name)} · A NineX registra ${formatNumber(summary.auditEntries)} eventos de moderação e atividade.</p><div class="admin-health"><span class="badge ${summary.logChannelConfigured ? "green" : "amber"}">Logs ${summary.logChannelConfigured ? "configurados" : "pendentes"}</span><span class="badge ${summary.welcomeConfigured ? "green" : "amber"}">Boas-vindas ${summary.welcomeConfigured ? "ativas" : "pendentes"}</span><span class="badge ${summary.ticketCategoryConfigured ? "green" : "amber"}">Categoria de tickets ${summary.ticketCategoryConfigured ? "definida" : "opcional"}</span></div></article><article class="card content-card"><h2 class="section-title">Atalhos</h2><div class="admin-quick-actions"><button class="button" data-go="channels">Gerenciar canais ${icon("arrow")}</button><button class="button" data-go="automation">Configurar automações ${icon("arrow")}</button><button class="button" data-go="admin">Voltar ao painel admin ${icon("arrow")}</button></div></article></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("server")}<div class="stats-grid"><article class="card stat-card"><div class="stat-top"><span>Membros</span><span class="stat-icon">${icon("users")}</span></div><strong class="stat-value">${formatNumber(summary.members)}</strong><div class="stat-foot">Contagem reportada pelo Discord</div></article><article class="card stat-card"><div class="stat-top"><span>Cargos staff</span><span class="stat-icon">${icon("shield")}</span></div><strong class="stat-value">${formatNumber(summary.staffRoles)}</strong><div class="stat-foot">Cargos com permissões configuradas</div></article><article class="card stat-card"><div class="stat-top"><span>Tickets abertos</span><span class="stat-icon">${icon("ticket")}</span></div><strong class="stat-value">${formatNumber(summary.openTickets)}</strong><div class="stat-foot">Atendimentos aguardando ou em andamento</div></article><article class="card stat-card"><div class="stat-top"><span>Canais</span><span class="stat-icon">${icon("server")}</span></div><strong class="stat-value">${formatNumber(summary.channels)}</strong><div class="stat-foot">Canais em cache no Discord</div></article></div><div class="admin-module-grid"><article class="card content-card"><h2 class="section-title">Servidor conectado</h2><p class="subtle-copy">${escapeHtml(summary.name)} · A NineX registra ${formatNumber(summary.auditEntries)} eventos de moderação e atividade.</p><div class="admin-health"><span class="badge ${summary.logChannelConfigured ? "green" : "amber"}">Logs ${summary.logChannelConfigured ? "configurados" : "pendentes"}</span><span class="badge ${summary.welcomeConfigured ? "green" : "amber"}">Boas-vindas ${summary.welcomeConfigured ? "ativas" : "pendentes"}</span></div></article><article class="card content-card"><h2 class="section-title">Atalhos</h2><div class="admin-quick-actions"><button class="button" data-go="channels">Gerenciar canais ${icon("arrow")}</button><button class="button" data-go="automation">Configurar automações ${icon("arrow")}</button><button class="button" data-go="admin">Voltar ao painel admin ${icon("arrow")}</button></div></article></div>`;
 }
 
 function showPermissionDenied() {
