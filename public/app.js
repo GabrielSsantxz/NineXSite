@@ -5,6 +5,15 @@ const REPORT_UPLOAD_TYPES = new Set([
   "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
   "video/mp4", "video/quicktime", "video/webm",
 ]);
+const TICKET_UPLOAD_LIMITS = { files: 5, fileSize: 25 * 1024 * 1024, totalSize: 50 * 1024 * 1024 };
+const TICKET_UPLOAD_TYPES = new Set([
+  ...REPORT_UPLOAD_TYPES,
+  "application/pdf", "text/plain", "text/csv", "application/rtf",
+  "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+]);
 app.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target.closest("[data-go]") : null;
   if (!target) return;
@@ -122,6 +131,9 @@ const state = {
   selectedProfile: null,
   selectedRole: null,
   ticketStatus: "open",
+  ticketTab: "queue",
+  ticketCategory: "",
+  ticketPriority: "",
   appealStatus: "pending",
   appealSearch: "",
   appealAction: "",
@@ -811,32 +823,168 @@ function openRoleModal(role) {
 }
 
 async function renderTickets() {
-  const data = await api(`/api/tickets?status=${state.ticketStatus}`);
-  const switcher = `<div class="toolbar"><button class="button ${state.ticketStatus === "open" ? "primary" : ""}" data-ticket-status="open">Abertos</button><button class="button ${state.ticketStatus === "closed" ? "primary" : ""}" data-ticket-status="closed">Encerrados</button><span class="subtle-copy">${data.tickets.length} atendimentos</span></div>`;
+  if (state.ticketTab === "settings") return renderTicketSettings();
+  const query = new URLSearchParams({ status: state.ticketStatus });
+  if (state.ticketCategory) query.set("category", state.ticketCategory);
+  if (state.ticketPriority) query.set("priority", state.ticketPriority);
+  const data = await api(`/api/tickets?${query}`);
+  const switcher = `<div class="ticket-toolbar">
+    <div class="toolbar"><button class="button ${state.ticketStatus === "open" ? "primary" : ""}" data-ticket-status="open">Abertos</button><button class="button ${state.ticketStatus === "closed" ? "primary" : ""}" data-ticket-status="closed">Encerrados</button></div>
+    <label class="ticket-filter"><span>Categoria</span><select class="select" id="ticket-category-filter"><option value="">Todas</option>${data.categories.map((category) => `<option value="${escapeHtml(category.id)}" ${state.ticketCategory === category.id ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}</select></label>
+    <label class="ticket-filter"><span>Prioridade</span><select class="select" id="ticket-priority-filter"><option value="">Todas</option>${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${state.ticketPriority === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+    <span class="subtle-copy">${data.tickets.length} atendimentos</span></div>`;
   const rows = data.tickets.map((ticket) => {
     const channelUrl = ticket.channel_id ? `https://discord.com/channels/${state.guild.id}/${ticket.channel_id}` : "";
-    return `<tr><td><span class="badge purple">#${ticket.id}</span></td><td><strong>${escapeHtml(ticket.subject)}</strong><span class="subtle-copy"><br>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</span></td><td>${ticket.assignee_tag ? escapeHtml(ticket.assignee_tag) : '<span class="badge amber">Não atribuído</span>'}</td><td>${formatDate(ticket.created_at)}</td><td>${ticket.first_response_at ? elapsedTime(ticket.created_at, ticket.first_response_at) : '<span class="badge amber">Aguardando</span>'}</td><td>${elapsedTime(ticket.created_at, ticket.closed_at)}</td><td>${formatDate(ticket.updated_at)}</td><td><div class="toolbar">${channelUrl ? `<a class="button small" href="${escapeHtml(channelUrl)}" target="_blank" rel="noopener noreferrer">Abrir canal ${icon("arrow")}</a>` : ""}<button class="button small" data-ticket-op="transcript" data-id="${ticket.id}">Histórico</button>${ticket.status === "open" ? `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>` : `<button class="button small" data-ticket-op="reopen" data-id="${ticket.id}">Reabrir</button>`}<button class="icon-button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button></div></td></tr>`;
+    const category = data.categories.find((item) => item.id === ticket.category)?.name || ticket.category;
+    const status = ticket.status === "closed" ? "Resolvido" : ({
+      waiting_staff: "Aguardando equipe",
+      waiting_member: "Aguardando membro",
+    })[ticket.conversation_status] || "Em andamento";
+    return `<tr>
+      <td><span class="badge purple">#${ticket.id}</span></td>
+      <td><strong>${escapeHtml(ticket.subject)}</strong><span class="subtle-copy"><br>${escapeHtml(ticket.requester_tag)} · ${escapeHtml(ticket.requester_id)}</span></td>
+      <td><span class="badge">${escapeHtml(category)}</span><br><span class="badge ${ticket.priority === "urgent" ? "red" : ticket.priority === "high" ? "amber" : ""}">${ticket.priority === "urgent" ? "Urgente" : ticket.priority === "high" ? "Alta" : "Normal"}</span></td>
+      <td>${ticket.assignee_tag ? escapeHtml(ticket.assignee_tag) : '<span class="badge amber">Não atribuído</span>'}</td>
+      <td><span class="badge ${ticket.conversation_status === "waiting_staff" && ticket.status === "open" ? "amber" : ticket.status === "closed" ? "" : "green"}">${status}</span>${ticket.rating ? `<br><span class="subtle-copy">Avaliação ${ticket.rating}/5</span>` : ""}</td>
+      <td>${ticket.first_response_at ? elapsedTime(ticket.created_at, ticket.first_response_at) : '<span class="badge amber">Aguardando</span>'}</td>
+      <td>${formatDate(ticket.updated_at)}</td>
+      <td><div class="toolbar">${ticket.status === "open" ? `<select class="select ticket-inline-select" data-ticket-priority="${ticket.id}" aria-label="Prioridade">${[["normal","Normal"],["high","Alta"],["urgent","Urgente"]].map(([value,label]) => `<option value="${value}" ${ticket.priority === value ? "selected" : ""}>${label}</option>`).join("")}</select><select class="select ticket-inline-select" data-ticket-state="${ticket.id}" aria-label="Estado">${[["waiting_staff","Aguardando equipe"],["waiting_member","Aguardando membro"]].map(([value,label]) => `<option value="${value}" ${ticket.conversation_status === value ? "selected" : ""}>${label}</option>`).join("")}</select><select class="select ticket-inline-select" data-ticket-route="${ticket.id}" aria-label="Encaminhar categoria">${data.categories.map((item) => `<option value="${escapeHtml(item.id)}" ${ticket.category === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select>` : ""}${channelUrl ? `<a class="button small" href="${escapeHtml(channelUrl)}" target="_blank" rel="noopener noreferrer">Discord ${icon("arrow")}</a>` : ""}<button class="button small" data-ticket-op="transcript" data-id="${ticket.id}">Conversa</button>${ticket.status === "open" ? `<button class="button small" data-ticket-op="claim" data-id="${ticket.id}">Assumir</button><button class="button small danger" data-ticket-op="close" data-id="${ticket.id}">Encerrar</button>` : `<button class="button small" data-ticket-op="reopen" data-id="${ticket.id}">Reabrir</button>`}<button class="icon-button" data-ticket-op="note" data-id="${ticket.id}" aria-label="Adicionar nota interna">${icon("note")}</button></div></td>
+    </tr>`;
   }).join("");
   const metrics = data.metrics || {};
-  const metricCards = `<div class="stats-grid ticket-metrics"><article class="card stat-card"><div class="stat-top"><span>Aguardando resposta</span>${icon("clock")}</div><strong class="stat-value">${formatNumber(metrics.awaiting_staff || 0)}</strong><div class="stat-foot">Tickets com mensagem pendente da equipe</div></article><article class="card stat-card"><div class="stat-top"><span>Primeira resposta média</span>${icon("ticket")}</div><strong class="stat-value">${metrics.average_first_response_minutes === null ? "—" : `${formatNumber(metrics.average_first_response_minutes)} min`}</strong><div class="stat-foot">Desde a abertura dos tickets com resposta registrada</div></article></div>`;
-  document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}${metricCards}<div class="card content-card"><div class="card-heading"><div><h2>Fila de atendimento</h2><p>O comando /ticket-open cria um canal privado no Discord. A equipe pode assumir, consultar o histórico e gerenciar o ticket por aqui.</p></div></div>${switcher}<div class="table-wrap">${rows ? `<table><thead><tr><th>ID</th><th>Solicitante</th><th>Responsável</th><th>Aberto em</th><th>Primeira resposta</th><th>Duração</th><th>Atualizado</th><th>Ações</th></tr></thead><tbody>${rows}</tbody></table>` : emptyState("Fila vazia", state.ticketStatus === "open" ? "Não há atendimentos abertos no momento." : "Nenhum atendimento encerrado encontrado.", "ticket")}</div></div>`;
+  const metricCards = `<div class="stats-grid ticket-metrics"><article class="card stat-card"><div class="stat-top"><span>Aguardando resposta</span>${icon("clock")}</div><strong class="stat-value">${formatNumber(metrics.awaiting_staff || 0)}</strong><div class="stat-foot">Tickets pendentes de resposta da equipe</div></article><article class="card stat-card"><div class="stat-top"><span>Primeira resposta média</span>${icon("ticket")}</div><strong class="stat-value">${metrics.average_first_response_minutes === null ? "—" : `${formatNumber(metrics.average_first_response_minutes)} min`}</strong><div class="stat-foot">Tempo médio desde a abertura</div></article><article class="card stat-card"><div class="stat-top"><span>Avaliação do suporte</span>${icon("check")}</div><strong class="stat-value">${metrics.average_rating === null ? "—" : `${formatNumber(metrics.average_rating)}/5`}</strong><div class="stat-foot">${formatNumber(metrics.rating_count || 0)} avaliações recebidas</div></article></div>`;
+  const tabs = `<div class="ticket-tabs"><button class="button ${state.ticketTab === "queue" ? "primary" : ""}" data-ticket-tab="queue">Fila de atendimento</button><button class="button ${state.ticketTab === "settings" ? "primary" : ""}" data-ticket-tab="settings">Categorias e respostas</button><a class="button" href="/ticket" target="_blank" rel="noopener noreferrer">Portal do membro ${icon("arrow")}</a></div>`;
+  document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}${tabs}${metricCards}<div class="card content-card"><div class="card-heading"><div><h2>Fila de atendimento</h2><p>Conversa, prioridade e estado sincronizados com os canais privados do Discord.</p></div></div>${switcher}<div class="table-wrap">${rows ? `<table><thead><tr><th>ID</th><th>Solicitante</th><th>Categoria / prioridade</th><th>Responsável</th><th>Estado</th><th>Primeira resposta</th><th>Atualizado</th><th>Ações</th></tr></thead><tbody>${rows}</tbody></table>` : emptyState("Fila vazia", state.ticketStatus === "open" ? "Não há atendimentos abertos no momento." : "Nenhum atendimento encerrado encontrado.", "ticket")}</div></div>`;
+  document.querySelectorAll("[data-ticket-tab]").forEach((button) => button.addEventListener("click", () => {
+    state.ticketTab = button.dataset.ticketTab;
+    renderTickets();
+  }));
   document.querySelectorAll("[data-ticket-status]").forEach((button) => button.addEventListener("click", () => {
     state.ticketStatus = button.dataset.ticketStatus;
     renderTickets();
   }));
+  document.querySelector("#ticket-category-filter").addEventListener("change", (event) => {
+    state.ticketCategory = event.target.value;
+    renderTickets();
+  });
+  document.querySelector("#ticket-priority-filter").addEventListener("change", (event) => {
+    state.ticketPriority = event.target.value;
+    renderTickets();
+  });
   document.querySelectorAll("[data-ticket-op]").forEach((button) => button.addEventListener("click", () => ticketOperation(button.dataset.id, button.dataset.ticketOp)));
+  document.querySelectorAll("[data-ticket-priority]").forEach((select) => select.addEventListener("change", async () => {
+    try {
+      await api(`/api/tickets/${select.dataset.ticketPriority}`, {
+        method: "PATCH",
+        body: JSON.stringify({ operation: "priority", priority: select.value }),
+      });
+      toast("Prioridade atualizada.");
+      renderTickets();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+  document.querySelectorAll("[data-ticket-state]").forEach((select) => select.addEventListener("change", async () => {
+    try {
+      await api(`/api/tickets/${select.dataset.ticketState}`, {
+        method: "PATCH",
+        body: JSON.stringify({ operation: "status", status: select.value }),
+      });
+      toast("Estado da conversa atualizado.");
+      renderTickets();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+  document.querySelectorAll("[data-ticket-route]").forEach((select) => select.addEventListener("change", async () => {
+    try {
+      await api(`/api/tickets/${select.dataset.ticketRoute}`, {
+        method: "PATCH",
+        body: JSON.stringify({ operation: "route", category: select.value }),
+      });
+      toast("Atendimento encaminhado.");
+      renderTickets();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+}
+
+async function renderTicketSettings() {
+  const data = await api("/api/tickets/settings");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("tickets")}
+    <div class="ticket-tabs"><button class="button" data-ticket-tab="queue">Fila de atendimento</button><button class="button primary" data-ticket-tab="settings">Categorias e respostas</button><a class="button" href="/ticket" target="_blank" rel="noopener noreferrer">Portal do membro ${icon("arrow")}</a></div>
+    <div class="ticket-settings-grid"><section class="card content-card"><div class="card-heading"><div><h2>Roteamento e prazos</h2><p>Defina categorias, cargos que recebem cada caso e o tempo de alerta.</p></div><button class="button small" id="ticket-add-category">${icon("plus")} Categoria</button></div>
+      <form id="ticket-categories-form" class="settings-form"><div id="ticket-category-editor">${data.categories.map((category, index) => `<div class="ticket-category-row" data-category-row>
+        <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9-]{2,32}" required></label>
+        <label class="field"><span>Nome exibido</span><input class="input" name="categoryName" value="${escapeHtml(category.name)}" maxlength="48" required></label>
+        <label class="field"><span>SLA (min)</span><input class="input" type="number" name="slaMinutes" min="5" max="1440" value="${category.slaMinutes}" required></label>
+        <label class="field"><span>Cargos staff (IDs, vírgula)</span><input class="input" name="roleIds" value="${escapeHtml((category.roleIds || []).join(", "))}" placeholder="Vazio = equipe com tickets.manage"></label>
+        <button class="icon-button danger" type="button" data-remove-category aria-label="Remover categoria">${icon("close")}</button>
+      </div>`).join("")}</div>
+      <label class="field"><span>Retenção de transcrições (dias)</span><input class="input" type="number" name="retentionDays" min="7" max="3650" value="${data.retentionDays}" required><small>Após o prazo, o conteúdo da transcrição expira; o registro do atendimento permanece.</small></label>
+      <div class="settings-footer"><button class="button primary" type="submit">Salvar configuração</button><span class="subtle-copy">O SLA mínimo é de 5 minutos.</span></div></form></section>
+      <section class="card content-card"><div class="card-heading"><div><h2>Respostas prontas</h2><p>Textos para inserir rapidamente na conversa da equipe.</p></div></div>
+        <form id="ticket-macro-form" class="settings-form"><label class="field"><span>Nome</span><input class="input" name="name" maxlength="48" required placeholder="Ex.: Boas-vindas"></label><label class="field"><span>Mensagem</span><textarea class="textarea" name="body" maxlength="1500" required placeholder="Olá! Obrigado por entrar em contato..."></textarea></label><button class="button primary" type="submit">Adicionar resposta</button></form>
+        <div class="ticket-macro-list">${data.macros.map((macro) => `<div class="ticket-macro-row"><div><strong>${escapeHtml(macro.name)}</strong><p>${escapeHtml(macro.body)}</p></div><button class="icon-button danger" data-remove-macro="${macro.id}" aria-label="Remover resposta">${icon("close")}</button></div>`).join("") || emptyState("Sem respostas prontas", "Adicione mensagens usadas com frequência pela equipe.", "ticket")}</div>
+      </section></div>`;
+  document.querySelectorAll("[data-ticket-tab]").forEach((button) => button.addEventListener("click", () => {
+    state.ticketTab = button.dataset.ticketTab;
+    renderTickets();
+  }));
+  const categoryEditor = document.querySelector("#ticket-category-editor");
+  const categoryMarkup = (category = { id: "", name: "", slaMinutes: 30, roleIds: [] }) => `<div class="ticket-category-row" data-category-row>
+    <label class="field"><span>Identificador</span><input class="input" name="categoryId" value="${escapeHtml(category.id)}" pattern="[a-z0-9-]{2,32}" required></label>
+    <label class="field"><span>Nome exibido</span><input class="input" name="categoryName" value="${escapeHtml(category.name)}" maxlength="48" required></label>
+    <label class="field"><span>SLA (min)</span><input class="input" type="number" name="slaMinutes" min="5" max="1440" value="${category.slaMinutes}" required></label>
+    <label class="field"><span>Cargos staff (IDs, vírgula)</span><input class="input" name="roleIds" value="${escapeHtml((category.roleIds || []).join(", "))}" placeholder="Vazio = equipe com tickets.manage"></label>
+    <button class="icon-button danger" type="button" data-remove-category aria-label="Remover categoria">${icon("close")}</button>
+  </div>`;
+  document.querySelector("#ticket-add-category").addEventListener("click", () => categoryEditor.insertAdjacentHTML("beforeend", categoryMarkup()));
+  categoryEditor.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-remove-category]");
+    if (button && categoryEditor.querySelectorAll("[data-category-row]").length > 1) button.closest("[data-category-row]").remove();
+  });
+  document.querySelector("#ticket-categories-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const rows = [...categoryEditor.querySelectorAll("[data-category-row]")];
+    const categories = rows.map((row) => ({
+      id: row.querySelector("[name=categoryId]").value.trim(),
+      name: row.querySelector("[name=categoryName]").value.trim(),
+      slaMinutes: Number(row.querySelector("[name=slaMinutes]").value),
+      roleIds: row.querySelector("[name=roleIds]").value.split(",").map((id) => id.trim()).filter(Boolean),
+    }));
+    try {
+      await api("/api/tickets/settings", { method: "PATCH", body: JSON.stringify({
+        categories, retentionDays: Number(new FormData(form).get("retentionDays")),
+      }) });
+      toast("Categorias e retenção atualizadas.");
+      renderTicketSettings();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelector("#ticket-macro-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const payload = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      await api("/api/tickets/macros", { method: "POST", body: JSON.stringify(payload) });
+      toast("Resposta pronta adicionada.");
+      renderTicketSettings();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelectorAll("[data-remove-macro]").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api(`/api/tickets/macros/${button.dataset.removeMacro}`, { method: "DELETE" });
+      toast("Resposta pronta removida.");
+      renderTicketSettings();
+    } catch (error) { toast(error.message, "error"); }
+  }));
 }
 
 async function renderStaffActivity() {
   const data = await api("/api/staff-activity");
   const leaders = data.activity.map((item, index) => `<div class="log-line"><div class="staff-activity-person"><span class="badge purple">${index + 1}</span><strong>${escapeHtml(item.actor_tag)}</strong><span class="subtle-copy">${escapeHtml(item.actor_id)}</span></div><span class="badge">${formatNumber(item.actions)} ações</span></div>`).join("");
-  const overdue = data.overdue.map((ticket) => `<div class="log-line"><div><strong>Ticket #${ticket.id} · ${escapeHtml(ticket.subject)}</strong><p>${escapeHtml(ticket.requester_tag)}${ticket.assignee_tag ? ` · responsável ${escapeHtml(ticket.assignee_tag)}` : " · sem responsável"}</p></div><span class="activity-time">${timeAgo(ticket.waiting_since)}</span></div>`).join("");
+  const overdue = data.overdue.map((ticket) => `<div class="log-line"><div><strong>Ticket #${ticket.id} · ${escapeHtml(ticket.subject)}</strong><p>${escapeHtml(ticket.requester_tag)}${ticket.assignee_tag ? ` · responsável ${escapeHtml(ticket.assignee_tag)}` : " · sem responsável"}</p></div><span class="activity-time">${timeAgo(ticket.waiting_since)} · SLA ${ticket.sla_minutes} min</span></div>`).join("");
   document.querySelector("#page-content").innerHTML = `${pageHeading("activity", `<button class="button" data-go="tickets">${icon("ticket")}Abrir tickets</button>`)}
     <div class="stats-grid"><article class="card stat-card"><div class="stat-top"><span>Ações da equipe</span>${icon("chart")}</div><strong class="stat-value">${formatNumber(data.totalActions)}</strong><div class="stat-foot">Últimos 30 dias, painel e bot</div></article>
     <article class="card stat-card"><div class="stat-top"><span>Tickets aguardando</span>${icon("clock")}</div><strong class="stat-value">${formatNumber(data.awaitingStaff)}</strong><div class="stat-foot">Aguardando uma resposta da equipe</div></article>
     <article class="card stat-card"><div class="stat-top"><span>Primeira resposta</span>${icon("ticket")}</div><strong class="stat-value">${data.averageFirstResponseMinutes === null ? "—" : `${formatNumber(data.averageFirstResponseMinutes)} min`}</strong><div class="stat-foot">Média dos últimos 30 dias</div></article></div>
     <div class="two-column staff-activity-panels"><article class="card content-card"><h2 class="section-title">Atividade por staff</h2><p class="section-caption">Ações de moderação e eventos registrados nos últimos 30 dias.</p>${leaders || emptyState("Sem ações recentes", "A atividade registrada aparecerá aqui.", "chart")}</article>
-    <article class="card content-card"><h2 class="section-title">Fila que precisa de atenção</h2><p class="section-caption">Tickets sem resposta, ou com nova mensagem do membro, aguardando há pelo menos 30 minutos.</p>${overdue || emptyState("Fila em dia", "Nenhum atendimento está aguardando há mais de 30 minutos.", "check")}</article></div>`;
+    <article class="card content-card"><h2 class="section-title">Fila que precisa de atenção</h2><p class="section-caption">Atendimentos aguardando a equipe além do SLA definido para sua categoria.</p>${overdue || emptyState("Fila em dia", "Nenhum atendimento ultrapassou o prazo da categoria.", "check")}</article></div>`;
 }
 
 async function renderAppeals() {
@@ -1370,16 +1518,129 @@ async function renderReports() {
   if (conversation) conversation.scrollTop = conversation.scrollHeight;
 }
 
+function ticketAttachmentMarkup(attachment) {
+  const url = escapeHtml(attachment.url || "");
+  const name = escapeHtml(attachment.name || "Anexo");
+  const safeUrl = (url.startsWith("/") && !url.startsWith("//")) || url.startsWith("https://");
+  if (!safeUrl) return "";
+  if ((attachment.contentType || "").startsWith("image/")) {
+    return `<a class="report-attachment report-attachment-image" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${name}" loading="lazy"><span>${name}</span></a>`;
+  }
+  if ((attachment.contentType || "").startsWith("video/")) {
+    return `<div class="report-attachment report-attachment-video"><video src="${url}" controls preload="metadata"></video><span>${name}</span></div>`;
+  }
+  return `<a class="ticket-attachment-link" href="${url}" target="_blank" rel="noopener noreferrer" download>${name}</a>`;
+}
+
 async function ticketOperation(id, operation) {
   let note = "";
   if (operation === "transcript") {
     try {
-      const { ticket, messages, channelAvailable } = await api(`/api/tickets/${id}`);
+      const [{ ticket, messages, notes, channelAvailable, transcriptExpired }, ticketSettings] = await Promise.all([
+        api(`/api/tickets/${id}`),
+        api("/api/tickets/settings"),
+      ]);
       const history = messages.length
-        ? messages.map((message) => `<div class="log-line"><div><strong>${escapeHtml(message.author)}</strong><span class="subtle-copy"> · ${formatDate(message.createdAt)}</span><p class="ticket-message">${escapeHtml(message.content || "Mensagem sem texto")}${message.attachments.length ? `<br><span class="subtle-copy">Anexos: ${escapeHtml(message.attachments.join(", "))}</span>` : ""}</p></div></div>`).join("")
-        : `<p class="subtle-copy">${channelAvailable ? "Ainda não há mensagens neste canal." : "O canal do Discord foi removido ou não está mais disponível."}</p>`;
-      showModal(`<div class="modal-head"><div><h2>Histórico do atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · ${escapeHtml(ticket.requester_tag)}</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><div class="ticket-transcript">${history}</div>`);
+        ? messages.map((message) => `<div class="report-chat-row"><span class="report-chat-avatar staff">${escapeHtml(String(message.author || "?").slice(0, 2).toUpperCase())}</span><article class="report-message"><header><strong>${escapeHtml(message.author)}<span>${escapeHtml(message.authorId || "")}</span></strong><time>${formatDate(message.createdAt)}</time></header>${message.content ? `<p class="ticket-message">${escapeHtml(message.content).replace(/\n/g, "<br>")}</p>` : ""}${message.attachments.length ? `<div class="report-attachment-grid">${message.attachments.map(ticketAttachmentMarkup).join("")}</div>` : ""}</article></div>`).join("")
+        : `<p class="subtle-copy">${transcriptExpired ? "A transcrição expirou ou não pôde ser armazenada; consulte o canal original no Discord se ainda estiver disponível." : channelAvailable ? "Ainda não há mensagens neste canal." : "O canal do Discord foi removido ou não está mais disponível."}</p>`;
+      const macros = ticketSettings.macros.map((macro) => `<button class="button small" type="button" data-ticket-macro="${macro.id}">${escapeHtml(macro.name)}</button>`).join("");
+      const internalNotes = notes.length ? `<section class="ticket-internal-notes"><strong>Notas internas</strong>${notes.map((item) => `<p><span>${escapeHtml(item.actor_tag)} · ${formatDate(item.created_at)}</span><br>${escapeHtml(item.note)}</p>`).join("")}</section>` : "";
+      showModal(`<div class="modal-head"><div><h2>Atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · ${escapeHtml(ticket.requester_tag)}</p></div><div class="toolbar"><button class="button small" id="ticket-export">Baixar transcrição</button><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div></div><div class="ticket-transcript" id="ticket-transcript">${history}</div>${internalNotes}${ticket.status === "open" ? `<form id="ticket-staff-reply" class="ticket-staff-reply"><div class="toolbar ticket-macro-buttons">${macros}</div><textarea class="textarea" name="message" maxlength="2000" placeholder="Escreva uma resposta para o membro..."></textarea><div class="ticket-staff-attachment-field"><button type="button" class="report-attach-button" id="ticket-staff-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="ticket-staff-files" type="file" accept="${[...TICKET_UPLOAD_TYPES].join(",")}" multiple hidden><span class="subtle-copy">Até 5 arquivos · 25 MB por arquivo · 50 MB no total.</span></div><div id="ticket-staff-file-list" class="report-file-list"></div><div class="settings-footer"><span class="subtle-copy">A resposta também será enviada ao canal privado no Discord.</span><button class="button primary" type="submit">Enviar resposta</button></div></form>` : ""}`);
       document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", closeModal));
+      document.querySelector("#ticket-export").addEventListener("click", () => {
+        const content = messages.map((message) => `[${formatDate(message.createdAt)}] ${message.author}\n${message.content || "[mensagem sem texto]"}${(message.attachments || []).map((attachment) => `\nAnexo: ${attachment.url}`).join("")}`).join("\n\n");
+        const blob = new Blob([`NineX · Atendimento #${ticket.id}\n${ticket.subject}\n\n${content}`], { type: "text/plain;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `ninex-ticket-${ticket.id}.txt`;
+        link.click();
+        URL.revokeObjectURL(url);
+      });
+      document.querySelectorAll("[data-ticket-macro]").forEach((button) => button.addEventListener("click", () => {
+        const macro = ticketSettings.macros.find((item) => String(item.id) === button.dataset.ticketMacro);
+        const textarea = document.querySelector("#ticket-staff-reply textarea");
+        if (macro && textarea) {
+          textarea.value = macro.body;
+          textarea.focus();
+        }
+      }));
+      const replyForm = document.querySelector("#ticket-staff-reply");
+      if (replyForm) {
+        const textarea = replyForm.querySelector("textarea");
+        const fileInput = replyForm.querySelector("#ticket-staff-files");
+        const fileList = replyForm.querySelector("#ticket-staff-file-list");
+        let selectedFiles = [];
+        const renderFiles = () => {
+          fileList.innerHTML = selectedFiles.map((file, index) => {
+            const type = file.type.startsWith("video/") ? "VID" : file.type.startsWith("image/") ? "IMG"
+              : (file.name.split(".").pop() || "FILE").slice(0, 4).toUpperCase();
+            return `<div class="report-file-row"><span class="report-file-type">${escapeHtml(type)}</span><span class="report-file-name">${escapeHtml(file.name)}<small>${(file.size / (1024 * 1024)).toFixed(1)} MB</small></span><button type="button" class="icon-button" data-remove-ticket-file="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button></div>`;
+          }).join("");
+          fileList.querySelectorAll("[data-remove-ticket-file]").forEach((button) => button.addEventListener("click", () => {
+            selectedFiles.splice(Number(button.dataset.removeTicketFile), 1);
+            renderFiles();
+          }));
+        };
+        const addFiles = (files) => {
+          const nextFiles = [...selectedFiles, ...files];
+          const invalidType = nextFiles.find((file) => !TICKET_UPLOAD_TYPES.has(file.type));
+          const invalidSize = nextFiles.find((file) => file.size > TICKET_UPLOAD_LIMITS.fileSize);
+          const totalSize = nextFiles.reduce((total, file) => total + file.size, 0);
+          if (nextFiles.length > TICKET_UPLOAD_LIMITS.files || totalSize > TICKET_UPLOAD_LIMITS.totalSize
+            || invalidType || invalidSize) {
+            toast(invalidType ? `Formato não aceito: ${invalidType.name}`
+              : invalidSize ? `Cada arquivo pode ter até 25 MB: ${invalidSize.name}`
+                : "Adicione até 5 arquivos e 50 MB no total.", "error");
+            return;
+          }
+          selectedFiles = nextFiles;
+          renderFiles();
+        };
+        replyForm.querySelector("#ticket-staff-files-trigger").addEventListener("click", () => fileInput.click());
+        fileInput.addEventListener("change", () => {
+          addFiles(Array.from(fileInput.files || []));
+          fileInput.value = "";
+        });
+        replyForm.addEventListener("dragover", (event) => {
+          event.preventDefault();
+          replyForm.classList.add("dragover");
+        });
+        replyForm.addEventListener("dragleave", (event) => {
+          if (!replyForm.contains(event.relatedTarget)) replyForm.classList.remove("dragover");
+        });
+        replyForm.addEventListener("drop", (event) => {
+          event.preventDefault();
+          replyForm.classList.remove("dragover");
+          addFiles(Array.from(event.dataTransfer?.files || []));
+        });
+        textarea.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            replyForm.requestSubmit();
+          }
+        });
+        replyForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const button = replyForm.querySelector("[type=submit]");
+          button.disabled = true;
+          try {
+            const payload = new FormData();
+            payload.set("message", textarea.value);
+            for (const file of selectedFiles) payload.append("attachments", file);
+            await api(`/api/tickets/${id}/reply`, {
+              method: "POST",
+              body: payload,
+            });
+            toast("Resposta enviada ao membro e ao Discord.");
+            closeModal();
+            renderTickets();
+          } catch (error) {
+            button.disabled = false;
+            toast(error.message, "error");
+          }
+        });
+      }
     } catch (error) { toast(error.message, "error"); }
     return;
   }

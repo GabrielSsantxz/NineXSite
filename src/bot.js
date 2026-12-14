@@ -7,7 +7,13 @@ const {
 const { configuredRoles, getActorAccess, roleDefinition } = require("./permissions");
 const { applyModeration, isTimeoutRemovalBeingRecorded } = require("./moderation");
 const { recordActivity } = require("./audit");
-const { addTicketParticipant, openTicket, updateTicketChannel } = require("./tickets");
+const {
+  addTicketParticipant,
+  getTicketCategories,
+  openTicket,
+  routeTicketChannel,
+  setTicketStatus,
+} = require("./tickets");
 const {
   claimDueAnnouncements,
   deleteHoneypotHistory,
@@ -60,11 +66,29 @@ const commands = [
   new SlashCommandBuilder().setName("appeal").setDescription("Abre a página segura para contestar uma punição"),
   new SlashCommandBuilder().setName("report").setDescription("Abre o formulário privado para denunciar um ocorrido"),
   new SlashCommandBuilder().setName("ticket-open").setDescription("Abre um pedido de atendimento")
-    .addStringOption((option) => option.setName("assunto").setDescription("Resumo do atendimento").setRequired(true).setMaxLength(180)),
+    .addStringOption((option) => option.setName("assunto").setDescription("Resumo do atendimento").setRequired(true).setMaxLength(180))
+    .addStringOption((option) => option.setName("categoria").setDescription("ID da categoria de atendimento").setRequired(false).setMaxLength(32))
+    .addStringOption((option) => option.setName("prioridade").setDescription("Prioridade do atendimento").setRequired(false)
+      .addChoices(
+        { name: "Normal", value: "normal" },
+        { name: "Alta", value: "high" },
+        { name: "Urgente", value: "urgent" },
+      ))
+    .addStringOption((option) => option.setName("detalhes").setDescription("Contexto para a equipe").setRequired(false).setMaxLength(2000)),
+  new SlashCommandBuilder().setName("ticket-portal").setDescription("Abre o portal web privado de atendimento"),
   new SlashCommandBuilder().setName("ticket-close").setDescription("Encerra um atendimento")
     .addIntegerOption((option) => option.setName("id").setDescription("ID do atendimento (somente staff)").setRequired(false).setMinValue(1)),
   new SlashCommandBuilder().setName("ticket-add").setDescription("Adiciona um membro ao canal do atendimento")
     .addUserOption((option) => option.setName("membro").setDescription("Membro a adicionar").setRequired(true)),
+  new SlashCommandBuilder().setName("ticket-status").setDescription("Atualiza o estado de um atendimento")
+    .addStringOption((option) => option.setName("estado").setDescription("Estado da conversa").setRequired(true)
+      .addChoices(
+        { name: "Aguardando equipe", value: "waiting_staff" },
+        { name: "Aguardando membro", value: "waiting_member" },
+        { name: "Resolvido", value: "resolved" },
+      )),
+  new SlashCommandBuilder().setName("ticket-route").setDescription("Encaminha o atendimento para uma categoria")
+    .addStringOption((option) => option.setName("categoria").setDescription("ID da categoria de destino").setRequired(true).setMaxLength(32)),
 ].map((command) => command.toJSON());
 
 function hierarchyError(member, access, permission, target, db, guildId) {
@@ -300,33 +324,47 @@ async function trackTicketMessage(message, db, events) {
   if (message.author.id === ticket.requester_id) {
     db.prepare(`
       UPDATE tickets SET last_member_message_at = datetime('now'), alert_sent_at = NULL,
-        updated_at = datetime('now') WHERE id = ?
+        conversation_status = 'waiting_staff', updated_at = datetime('now') WHERE id = ?
     `).run(ticket.id);
   } else {
     db.prepare(`
       UPDATE tickets SET first_response_at = COALESCE(first_response_at, datetime('now')),
         last_staff_message_at = datetime('now'), alert_sent_at = NULL,
-        updated_at = datetime('now') WHERE id = ?
+        conversation_status = 'waiting_member', updated_at = datetime('now') WHERE id = ?
     `).run(ticket.id);
+    void message.guild.members.fetch(ticket.requester_id).then((member) => member.send({
+      content: `A equipe respondeu ao seu atendimento #${ticket.id}.${process.env.PUBLIC_URL ? ` Acompanhe em ${new URL("/ticket", process.env.PUBLIC_URL).toString()}.` : ""}`,
+      allowedMentions: { parse: [] },
+    })).catch((error) => console.error(`Falha ao avisar o autor do atendimento #${ticket.id}:`, error));
+  }
+  if (message.author.id === ticket.requester_id) {
+    void notifyStaff(message.guild, db,
+      `Nova mensagem no atendimento #${ticket.id} enviada por ${message.author.tag} · ${ticket.subject}`)
+      .catch((error) => console.error(`Falha ao notificar sobre o atendimento #${ticket.id}:`, error));
   }
   events.emit("update", { type: "ticket", id: ticket.id, operation: "message" });
 }
 
 async function processUnansweredTicketAlerts(guild, db) {
-  const minutes = Number(getSetting(db, guild.id, "ticket_response_alert_minutes")) || 30;
-  const overdue = db.prepare(`
-    SELECT id, subject, requester_tag FROM tickets
-    WHERE guild_id = ? AND status = 'open' AND alert_sent_at IS NULL
-      AND (first_response_at IS NULL
-        OR COALESCE(last_member_message_at, created_at) > COALESCE(last_staff_message_at, first_response_at, ''))
-      AND datetime(COALESCE(last_member_message_at, created_at)) <= datetime('now', ?)
-    ORDER BY created_at LIMIT 20
-  `).all(guild.id, `-${minutes} minutes`);
-  for (const ticket of overdue) {
-    if (!await notifyStaff(guild, db,
-      `Atendimento #${ticket.id} aguarda resposta há ${minutes}+ min · ${ticket.requester_tag} · ${ticket.subject}`)) continue;
-    db.prepare("UPDATE tickets SET alert_sent_at = datetime('now') WHERE id = ? AND alert_sent_at IS NULL")
-      .run(ticket.id);
+  const categories = getTicketCategories(db, guild.id);
+  const fallbackMinutes = Number(getSetting(db, guild.id, "ticket_response_alert_minutes")) || 30;
+  for (const category of categories) {
+    const minutes = category.slaMinutes || fallbackMinutes;
+    const overdue = db.prepare(`
+      SELECT id, subject, requester_tag FROM tickets
+      WHERE guild_id = ? AND category = ? AND status = 'open' AND conversation_status = 'waiting_staff'
+        AND alert_sent_at IS NULL
+        AND (first_response_at IS NULL
+          OR COALESCE(last_member_message_at, created_at) > COALESCE(last_staff_message_at, first_response_at, ''))
+        AND datetime(COALESCE(last_member_message_at, created_at)) <= datetime('now', ?)
+      ORDER BY created_at LIMIT 20
+    `).all(guild.id, category.id, `-${minutes} minutes`);
+    for (const ticket of overdue) {
+      if (!await notifyStaff(guild, db,
+        `Atendimento #${ticket.id} (${category.name}) aguarda resposta há ${minutes}+ min · ${ticket.requester_tag} · ${ticket.subject}`)) continue;
+      db.prepare("UPDATE tickets SET alert_sent_at = datetime('now') WHERE id = ? AND alert_sent_at IS NULL")
+        .run(ticket.id);
+    }
   }
 }
 
@@ -634,7 +672,58 @@ async function startBot(client, { events, db }) {
   });
 
   client.on("interactionCreate", async (interaction) => {
-    if (!interaction.isChatInputCommand() || interaction.guildId !== process.env.DISCORD_GUILD_ID) return;
+    if (interaction.guildId !== process.env.DISCORD_GUILD_ID) return;
+    if (interaction.isButton() && interaction.customId.startsWith("ticket:")) {
+      try {
+        await interaction.deferReply({ ephemeral: true });
+        const [, action, rawTicketId, rawRating] = interaction.customId.split(":");
+        const ticketId = Number(rawTicketId);
+        const ticket = Number.isSafeInteger(ticketId)
+          ? db.prepare("SELECT * FROM tickets WHERE id = ? AND guild_id = ?").get(ticketId, interaction.guildId)
+          : null;
+        if (!ticket) return interaction.editReply("Atendimento não encontrado.");
+        if (action === "rate") {
+          const rating = Number(rawRating);
+          if (ticket.requester_id !== interaction.user.id) {
+            return interaction.editReply("Somente quem abriu o atendimento pode avaliá-lo.");
+          }
+          if (ticket.status !== "closed" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+            return interaction.editReply("Esta avaliação não está disponível.");
+          }
+          const result = db.prepare(`
+            UPDATE tickets SET rating = ?, updated_at = datetime('now')
+            WHERE id = ? AND requester_id = ? AND rating IS NULL
+          `).run(rating, ticket.id, interaction.user.id);
+          return interaction.editReply(result.changes
+            ? `Obrigado pela avaliação de ${rating}/5.`
+            : "Você já avaliou este atendimento.");
+        }
+        if (action !== "close" || ticket.status !== "open") {
+          return interaction.editReply("Este atendimento já está encerrado.");
+        }
+        const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+        const access = getActorAccess(actor, db, interaction.guildId);
+        if (ticket.requester_id !== interaction.user.id && !access.can("tickets.manage")) {
+          return interaction.editReply("Você não pode encerrar este atendimento.");
+        }
+        await setTicketStatus({
+          guild: interaction.guild,
+          ticket,
+          status: "resolved",
+          db,
+          actor: interaction.user,
+        });
+        events.emit("update", { type: "ticket", id: ticket.id, operation: "close" });
+        return interaction.editReply(`Atendimento #${ticket.id} encerrado.`);
+      } catch (error) {
+        console.error("Falha ao processar componente de atendimento:", error);
+        if (interaction.deferred || interaction.replied) {
+          return interaction.editReply(error.message || "Não foi possível concluir esta ação.");
+        }
+        return interaction.reply({ content: error.message || "Não foi possível concluir esta ação.", ephemeral: true });
+      }
+    }
+    if (!interaction.isChatInputCommand()) return;
     try {
       await interaction.deferReply({ ephemeral: true });
     } catch (error) {
@@ -661,8 +750,11 @@ async function startBot(client, { events, db }) {
         userinfo: "members.read",
         staff: "staff.read",
         "ticket-open": null,
+        "ticket-portal": null,
         "ticket-close": null,
         "ticket-add": "tickets.manage",
+        "ticket-status": "tickets.manage",
+        "ticket-route": "tickets.manage",
         appeal: null,
         report: null,
       }[command];
@@ -797,7 +889,15 @@ async function startBot(client, { events, db }) {
 
       if (command === "ticket-open") {
         const subject = interaction.options.getString("assunto", true).trim();
-        const ticket = await openTicket({ guild, requester: interaction.user, subject, db });
+        const ticket = await openTicket({
+          guild,
+          requester: interaction.user,
+          subject,
+          description: interaction.options.getString("detalhes") || "",
+          categoryId: interaction.options.getString("categoria") || "support",
+          priority: interaction.options.getString("prioridade") || "normal",
+          db,
+        });
         if (ticket.existing) {
           return interaction.editReply(`Você já tem o atendimento aberto em <#${ticket.channel.id}>.`);
         }
@@ -805,6 +905,11 @@ async function startBot(client, { events, db }) {
           .catch((error) => console.error(`Falha ao notificar sobre o atendimento #${ticket.id}:`, error));
         events.emit("update", { type: "ticket", id: ticket.id, operation: "open" });
         return interaction.editReply(`Atendimento **#${ticket.id}** criado: <#${ticket.channel.id}>. Somente você e a equipe autorizada podem ver o canal.`);
+      }
+
+      if (command === "ticket-portal") {
+        const url = process.env.PUBLIC_URL ? new URL("/ticket", process.env.PUBLIC_URL).toString() : "URL do portal não configurada.";
+        return interaction.editReply(`Abra e acompanhe seus atendimentos pelo portal seguro: ${url}`);
       }
 
       if (command === "ticket-close") {
@@ -820,17 +925,41 @@ async function startBot(client, { events, db }) {
         if (!access.can("tickets.manage") && ticket.requester_id !== interaction.user.id) {
           return interaction.editReply("Você só pode encerrar o atendimento que abriu.");
         }
-        await updateTicketChannel(guild, ticket, "closed");
-        const closeTicket = db.transaction(() => {
-          db.prepare("UPDATE tickets SET status = 'closed', closed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?")
-            .run(ticket.id);
-          recordActivity({ guildId: guild.id, actorId: interaction.user.id, actorTag: interaction.user.tag,
-            targetId: String(ticket.id), targetTag: `Atendimento #${ticket.id}`, action: "ticket_close",
-            reason: "Atendimento encerrado pelo comando Discord" });
-        });
-        closeTicket();
+        await setTicketStatus({ guild, ticket, status: "resolved", db, actor: interaction.user });
         events.emit("update", { type: "ticket", id: ticket.id, operation: "close" });
         return interaction.editReply(`Atendimento #${ticket.id} encerrado.`);
+      }
+
+      if (command === "ticket-status") {
+        const ticket = db.prepare("SELECT * FROM tickets WHERE channel_id = ? AND guild_id = ?")
+          .get(interaction.channelId, guild.id);
+        if (!ticket) return interaction.editReply("Use este comando dentro do canal de um atendimento.");
+        const status = interaction.options.getString("estado", true);
+        await setTicketStatus({ guild, ticket, status, db, actor: interaction.user });
+        events.emit("update", { type: "ticket", id: ticket.id, operation: "status" });
+        return interaction.editReply(`Estado do atendimento #${ticket.id} atualizado.`);
+      }
+
+      if (command === "ticket-route") {
+        const ticket = db.prepare("SELECT * FROM tickets WHERE channel_id = ? AND guild_id = ?")
+          .get(interaction.channelId, guild.id);
+        if (!ticket) return interaction.editReply("Use este comando dentro do canal de um atendimento.");
+        if (ticket.status !== "open") return interaction.editReply("Reabra o atendimento antes de encaminhá-lo.");
+        const categoryId = interaction.options.getString("categoria", true);
+        const category = await routeTicketChannel(guild, ticket, categoryId, db);
+        db.prepare("UPDATE tickets SET category = ?, updated_at = datetime('now') WHERE id = ?")
+          .run(category.id, ticket.id);
+        recordActivity({
+          guildId: guild.id,
+          actorId: interaction.user.id,
+          actorTag: interaction.user.tag,
+          targetId: ticket.requester_id,
+          targetTag: `Atendimento #${ticket.id} · ${ticket.subject}`,
+          action: "ticket_route",
+          reason: `Encaminhado para a categoria ${category.name}.`,
+        });
+        events.emit("update", { type: "ticket", id: ticket.id, operation: "route" });
+        return interaction.editReply(`Atendimento #${ticket.id} encaminhado para **${category.name}**.`);
       }
 
       if (command === "ticket-add") {

@@ -64,14 +64,21 @@ db.exec(`
     assignee_id TEXT,
     assignee_tag TEXT,
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'closed')),
+    category TEXT NOT NULL DEFAULT 'support',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    conversation_status TEXT NOT NULL DEFAULT 'waiting_staff',
     internal_note TEXT,
+    resolution_reason TEXT,
+    rating INTEGER,
+    rating_comment TEXT,
     first_response_at TEXT,
     last_member_message_at TEXT,
     last_staff_message_at TEXT,
     alert_sent_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    closed_at TEXT
+    closed_at TEXT,
+    archived_at TEXT
   );
   CREATE INDEX IF NOT EXISTS tickets_guild_status ON tickets(guild_id, status, updated_at DESC);
   CREATE TABLE IF NOT EXISTS ticket_notes (
@@ -82,6 +89,38 @@ db.exec(`
     note TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS ticket_transcripts (
+    ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+    guild_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT NOT NULL DEFAULT (datetime('now')),
+    expires_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS ticket_transcripts_expiry
+    ON ticket_transcripts(guild_id, expires_at);
+  CREATE TABLE IF NOT EXISTS ticket_macros (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(guild_id, name)
+  );
+  CREATE TABLE IF NOT EXISTS ticket_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+    discord_message_id TEXT NOT NULL,
+    uploader_id TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    storage_name TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS ticket_attachments_thread
+    ON ticket_attachments(ticket_id, discord_message_id, id);
   CREATE TABLE IF NOT EXISTS moderation_appeals (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     guild_id TEXT NOT NULL,
@@ -291,9 +330,16 @@ for (const [table, column, definition] of [
   ["moderation_appeals", "reversal_status", "TEXT"],
   ["moderation_appeals", "reversal_action_id", "INTEGER"],
   ["tickets", "first_response_at", "TEXT"],
+  ["tickets", "category", "TEXT NOT NULL DEFAULT 'support'"],
+  ["tickets", "priority", "TEXT NOT NULL DEFAULT 'normal'"],
+  ["tickets", "conversation_status", "TEXT NOT NULL DEFAULT 'waiting_staff'"],
+  ["tickets", "resolution_reason", "TEXT"],
+  ["tickets", "rating", "INTEGER"],
+  ["tickets", "rating_comment", "TEXT"],
   ["tickets", "last_member_message_at", "TEXT"],
   ["tickets", "last_staff_message_at", "TEXT"],
   ["tickets", "alert_sent_at", "TEXT"],
+  ["tickets", "archived_at", "TEXT"],
   ["member_reports", "conversation_status", "TEXT NOT NULL DEFAULT 'waiting_staff' CHECK(conversation_status IN ('waiting_staff', 'waiting_member', 'closed'))"],
   ["member_reports", "updated_at", "TEXT NOT NULL DEFAULT ''"],
 ]) {
@@ -306,6 +352,16 @@ db.exec(`CREATE INDEX IF NOT EXISTS member_reports_conversation_queue
   ON member_reports(guild_id, conversation_status, updated_at DESC)`);
 db.exec(`CREATE INDEX IF NOT EXISTS moderation_appeals_assignee
   ON moderation_appeals(guild_id, status, assignee_id, created_at DESC)`);
+db.exec(`CREATE INDEX IF NOT EXISTS tickets_queue
+  ON tickets(guild_id, status, category, priority, updated_at DESC)`);
+db.exec(`
+  UPDATE tickets SET conversation_status = 'resolved'
+    WHERE status = 'closed' AND conversation_status != 'resolved';
+  UPDATE tickets SET conversation_status = 'waiting_member'
+    WHERE status = 'open' AND first_response_at IS NOT NULL
+      AND COALESCE(last_member_message_at, created_at)
+        <= COALESCE(last_staff_message_at, first_response_at, '');
+`);
 
 db.exec(`
   UPDATE member_reports SET updated_at = created_at WHERE updated_at = '';
