@@ -629,7 +629,7 @@ app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
       ? `${discordUser.username}#${discordUser.discriminator}` : discordUser.username,
     discordUsername: discordUser.username,
     discordAvatar: discordUser.avatar
-      ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png?size=96`
+      ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png?size=128`
       : defaultDiscordAvatarUrl(discordUser.id),
     csrf: crypto.randomBytes(32).toString("base64url"),
   };
@@ -1070,7 +1070,7 @@ app.get("/api/appeals", authenticateStaff("appeals.manage"), (req, res) => {
       return {
         ...appeal,
         member_avatar: appeal.member_avatar
-          || cachedUser?.displayAvatarURL({ size: 96, extension: "png" })
+          || cachedUser?.displayAvatarURL({ size: 128, extension: "png" })
           || defaultDiscordAvatarUrl(appeal.member_id),
       };
     }),
