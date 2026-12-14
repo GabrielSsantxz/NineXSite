@@ -2504,24 +2504,32 @@ tbody tr:hover { background: #ffffff03; }
     .stream-admin-overview .stream-overview-card > div strong { font-size: 19px; }
     .stream-invite-link { grid-template-columns: 1fr; }
     .stream-invite-link .button { justify-content: center; }
+  }
 /* Appeals and case review */
-.appeal-shell { width: min(940px, calc(100% - 32px)); margin: 0 auto; padding: 26px 0 56px; }
-.appeal-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 30px; color: var(--muted); font-size: 10px; letter-spacing: .16em; }
-.appeal-brand img { width: 38px; height: 38px; border-radius: 12px; object-fit: cover; }
-.appeal-title { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 18px; }
+.appeal-shell { position: relative; isolation: isolate; width: min(840px, calc(100% - 32px)); min-height: 100vh; margin: 0 auto; padding: 30px 0 56px; }
+.appeal-shell::before { position: absolute; z-index: -1; top: 0; left: 50%; width: min(100vw, 1100px); height: 360px; transform: translateX(-50%); background: radial-gradient(ellipse at 50% 0, #8b5cf612, transparent 67%); content: ""; pointer-events: none; }
+.appeal-brand { display: flex; align-items: center; gap: 15px; margin-bottom: 36px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .16em; }
+.appeal-brand img { display: block; width: 112px; height: 42px; object-fit: contain; }
+.appeal-brand span { display: inline-flex; align-items: center; gap: 9px; }
+.appeal-brand span::before { width: 15px; height: 1px; background: var(--purple); content: ""; }
+.appeal-title { display: flex; justify-content: space-between; align-items: center; gap: 18px; margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
 .appeal-title h1, .appeal-login h1 { margin: 7px 0; font: 600 clamp(24px, 4vw, 34px) var(--display); }
 .appeal-title p, .appeal-login p { max-width: 640px; color: var(--muted); line-height: 1.65; }
 .appeal-avatar { width: 54px; height: 54px; border: 1px solid var(--line); border-radius: 50%; }
-.appeal-login { max-width: 620px; margin: 10vh auto; padding: 28px; }
+.appeal-login { max-width: 620px; margin: 10vh auto; padding: 26px; }
 .appeal-login .button { margin-top: 12px; }
-.appeal-submit { display: grid; gap: 15px; margin: 18px 0 30px; padding: 22px; }
+.appeal-submit { display: grid; gap: 15px; margin: 0 0 30px; padding: 22px; }
 .appeal-submit h2, .appeal-case-list > h2 { margin: 0; font: 550 17px var(--display); }
 .appeal-submit .field { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
 .appeal-submit textarea { min-height: 110px; }
 .appeal-submit .button { justify-self: start; }
 .appeal-case-list { display: grid; gap: 12px; }
 .appeal-case-list > h2 { margin: 0 0 2px; }
-.appeal-case-card { display: grid; gap: 12px; padding: 18px; }
+.appeal-case-card { display: grid; gap: 12px; padding: 18px; background: linear-gradient(135deg, #121116, #101014); }
+.appeal-empty { display: flex; align-items: center; gap: 14px; padding: 18px; }
+.appeal-empty-mark { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border: 1px solid #8b5cf62a; border-radius: 11px; color: #c4a8ff; background: #8b5cf610; font-size: 20px; }
+.appeal-empty strong { font: 550 13px var(--display); }
+.appeal-empty p { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .appeal-case-heading, .appeal-case-heading > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .appeal-case-heading > div { justify-content: flex-start; }
 .appeal-case-heading time, .appeal-card-head time { color: var(--muted); font-size: 11px; }
@@ -2543,7 +2551,9 @@ tbody tr:hover { background: #ffffff03; }
 .appeal-case p { margin: 0; color: var(--muted); font-size: 12px; }
 .appeal-actions { display: flex; gap: 8px; }
 @media (max-width: 560px) {
-  .appeal-shell { width: min(100% - 22px, 940px); padding-top: 17px; }
+  .appeal-shell { width: min(100% - 24px, 840px); padding-top: 20px; }
+  .appeal-brand { margin-bottom: 28px; }
+  .appeal-brand img { width: 96px; height: 36px; }
   .appeal-title { align-items: flex-start; }
   .appeal-case-heading, .appeal-footer { align-items: flex-start; flex-direction: column; }
   .appeal-tabs .subtle-copy { width: 100%; margin-left: 0; }

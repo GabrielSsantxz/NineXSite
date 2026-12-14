@@ -42,7 +42,8 @@ async function load() {
   }
   const { cases } = await request("/api/appeal/cases");
   const available = cases.filter((item) => !item.appeal_status);
-  root.innerHTML = `<header class="appeal-title"><div><span class="eyebrow">NINEX · REVISÃO</span><h1>Apelações de moderação</h1><p>Olá, ${escapeHtml(session.user.username)}. Consulte suas punições e envie uma contestação para análise da equipe.</p></div><img src="${escapeHtml(session.user.avatar)}" alt="" class="appeal-avatar"></header>
+  const greeting = session.user.username === session.user.id ? "Olá." : `Olá, ${escapeHtml(session.user.username)}.`;
+  root.innerHTML = `<header class="appeal-title"><div><span class="eyebrow">NINEX · REVISÃO</span><h1>Apelações de moderação</h1><p>${greeting} Consulte suas punições e envie uma contestação para análise da equipe.</p></div>${session.user.avatar ? `<img src="${escapeHtml(session.user.avatar)}" alt="" class="appeal-avatar">` : ""}</header>
     ${available.length ? `<form id="appeal-form" class="card content-card appeal-submit">
       <h2>Contestar uma punição</h2>
       <label class="field"><span>Escolha o caso</span><select class="select" name="actionId" required>${available.map((item) => `<option value="${item.id}">Caso #${item.id} · ${escapeHtml(item.action)} · ${formatDate(item.created_at)}</option>`).join("")}</select></label>
@@ -54,7 +55,7 @@ async function load() {
       <div class="appeal-case-heading"><div><span class="badge purple">Caso #${item.id}</span><strong>${escapeHtml(item.action)}</strong></div><time>${formatDate(item.created_at)}</time></div>
       <p>${escapeHtml(item.reason)}</p>${item.evidence_url ? `<a href="${escapeHtml(item.evidence_url)}" target="_blank" rel="noopener noreferrer">Ver evidência</a>` : ""}
       ${item.appeal_status ? `<div class="appeal-status"><span class="badge ${item.appeal_status === "accepted" ? "green" : item.appeal_status === "rejected" ? "red" : "amber"}">${item.appeal_status === "accepted" ? "Apelação aceita" : item.appeal_status === "rejected" ? "Apelação recusada" : "Em análise"}</span>${item.decision ? `<p>${escapeHtml(item.decision)}</p>` : ""}</div>` : '<span class="badge">Ainda sem apelação</span>'}
-    </article>`).join("") : '<article class="card content-card"><p>Não encontramos punições elegíveis vinculadas à sua conta.</p></article>'}</section>
+    </article>`).join("") : '<article class="card content-card appeal-empty"><span class="appeal-empty-mark">—</span><div><strong>Nenhuma punição disponível</strong><p>Não encontramos casos elegíveis para contestação vinculados à sua conta.</p></div></article>'}</section>
     <footer class="appeal-footer"><a href="/">Voltar ao NineX</a><span>As apelações são revisadas pela equipe do servidor.</span></footer>`;
   const form = document.querySelector("#appeal-form");
   form?.addEventListener("submit", async (event) => {
