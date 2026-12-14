@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/comunicacao.css?v=7">
+    <link rel="stylesheet" href="/comunicacao.css?v=8">
   </head>
   <body>
     <header class="public-header">
@@ -111,7 +111,12 @@
                 <button class="share-main" id="share-screen-main">Compartilhar tela</button>
               </div>
               <video id="screen-video" autoplay playsinline></video>
+              <button class="screen-shelf-toggle" id="toggle-screen-shelf" type="button" aria-expanded="false" aria-controls="screen-shelf">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8h10M7 11h6"/></svg>
+                <span>Telas</span><span class="screen-shelf-count" id="screen-shelf-count">0</span>
+              </button>
             </div>
+            <section class="screen-shelf hidden" id="screen-shelf" aria-label="Telas compartilhadas" aria-live="polite"></section>
             <div class="room-link-row">
               <label>Chame a galera</label>
               <div class="room-link-copy">
@@ -149,6 +154,6 @@
     </main>
 
     <div class="toast" id="toast" role="status"></div>
-    <script src="/comunicacao.js?v=8" defer></script>
+    <script src="/comunicacao.js?v=9" defer></script>
   </body>
 </html>

@@ -164,7 +164,18 @@ async function api(url, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (options.body && !(options.body instanceof FormData)) headers["Content-Type"] = "application/json";
   if (options.method && options.method !== "GET") headers["X-CSRF-Token"] = state.csrf;
-  const response = await fetch(url, { credentials: "same-origin", ...options, headers });
+  const body = options.body && Object.getPrototypeOf(options.body) === Object.prototype
+    ? JSON.stringify(options.body)
+    : options.body;
+  let response;
+  try {
+    response = await fetch(url, { credentials: "same-origin", ...options, body, headers });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error("Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.");
+    }
+    throw error;
+  }
   const contentType = response.headers.get("content-type") || "";
   const data = contentType.includes("application/json") ? await response.json() : await response.text();
   if (!response.ok) throw new Error(data?.error || data || "A solicitação não foi concluída.");
@@ -1537,28 +1548,25 @@ async function renderStreamAdmin() {
   });
   document.querySelector("#stream-admin-name-join")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const name = new FormData(event.currentTarget).get("name");
-    try {
-      const joined = await api("/api/streams/admin-join", { method: "POST", body: { name } });
-      location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
-    } catch (error) {
-      toast(error.message, "error");
-    }
+    const name = String(new FormData(event.currentTarget).get("name") || "").trim();
+    const matches = data.rooms.filter((room) => room.status === "active" && room.name.toLocaleLowerCase("pt-BR") === name.toLocaleLowerCase("pt-BR"));
+    if (!matches.length) return toast("Não encontramos uma sala ativa com esse nome.", "error");
+    if (matches.length > 1) return toast("Há salas com esse mesmo nome. Use o botão da sala correta na lista.", "error");
+    location.href = `/comunicacao?room=${encodeURIComponent(matches[0].id)}`;
   });
   document.querySelectorAll(".stream-admin-enter").forEach((button) => button.addEventListener("click", async () => {
-    try {
-      const joined = await api(`/api/streams/rooms/${button.dataset.roomId}/admin-join`, { method: "POST", body: {} });
-      location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
-    } catch (error) {
-      toast(error.message, "error");
-    }
+    location.href = `/comunicacao?room=${encodeURIComponent(button.dataset.roomId)}`;
   }));
   document.querySelectorAll(".stream-admin-end").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Encerrar esta sala para todos os participantes?")) return;
+    button.disabled = true;
     try {
       await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });
+      toast("Sala encerrada.", "success");
       await renderStreamAdmin();
     } catch (error) {
       toast(error.message, "error");
+      button.disabled = false;
     }
   }));
   document.querySelectorAll(".stream-admin-kick").forEach((button) => button.addEventListener("click", async () => {

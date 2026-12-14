@@ -12,6 +12,7 @@ const state = {
   micStream: null,
   privateRoom: false,
   broadcasterId: null,
+  broadcasterTag: "",
   muted: true,
   audioEnabled: true,
   isSharing: false,
@@ -197,6 +198,7 @@ function showRoom() {
   $("#people-count").textContent = String(state.participants.length);
   $("#watch-count").textContent = String(state.participants.length);
   renderParticipants(state.participants);
+  renderScreenShelf();
   $("#end-room").classList.toggle("hidden", !["owner", "moderator"].includes(state.currentRole));
   loadMessages();
   connectSocket();
@@ -254,6 +256,37 @@ function renderParticipants(participants) {
   });
 }
 
+function renderScreenShelf() {
+  const toggle = $("#toggle-screen-shelf");
+  const shelf = $("#screen-shelf");
+  if (!toggle || !shelf) return;
+  const broadcaster = state.broadcasterId
+    ? state.participants.find((participant) => participant.user_id === state.broadcasterId)
+    : null;
+  const count = state.broadcasterId ? 1 : 0;
+  $("#screen-shelf-count").textContent = String(count);
+  toggle.setAttribute("aria-label", count ? `Ver telas compartilhadas (${count})` : "Ver telas compartilhadas");
+  if (!count) {
+    shelf.innerHTML = `<div class="screen-shelf-empty"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><span>Nenhuma tela sendo transmitida</span></div>`;
+    return;
+  }
+  const name = broadcaster?.user_tag || state.broadcasterTag
+    || (state.broadcasterId === state.user?.id ? state.user.globalName || state.user.username : "Participante");
+  shelf.innerHTML = `
+    <button class="screen-shelf-tile" id="screen-shelf-tile" type="button" aria-label="Voltar para a transmissão de ${escapeHtml(name)}">
+      <span class="screen-shelf-preview"><video id="screen-shelf-preview" muted autoplay playsinline></video><span class="screen-shelf-live"><i></i> AO VIVO</span></span>
+      <span class="screen-shelf-copy"><strong>${escapeHtml(name)}</strong><small>Compartilhamento de tela</small></span>
+      <svg class="screen-shelf-open" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M7 7h10v10"/></svg>
+    </button>`;
+  const preview = $("#screen-shelf-preview");
+  const mainVideo = $("#screen-video");
+  if (preview && mainVideo?.srcObject) preview.srcObject = mainVideo.srcObject;
+  $("#screen-shelf-tile")?.addEventListener("click", () => {
+    mainVideo?.scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#toggle-screen-shelf")?.click();
+  });
+}
+
 async function kickParticipant(userId) {
   try {
     await api(`/api/streams/rooms/${state.room.id}/kick`, {
@@ -290,8 +323,10 @@ function connectSocket() {
       window.clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
       state.broadcasterId = message.broadcasterId || null;
+      state.broadcasterTag = message.broadcasterTag || "";
       state.participants = message.participants;
       renderParticipants(message.participants);
+      renderScreenShelf();
       if (state.broadcasterId || state.isSharing) $("#waiting-stream").classList.add("hidden");
       else $("#waiting-stream").classList.remove("hidden");
       await syncPeers(message.participants);
@@ -307,13 +342,19 @@ function connectSocket() {
     if (message.type === "chat") appendMessage(message.message);
     if (message.type === "broadcast-start") {
       state.broadcasterId = message.broadcasterId;
+      state.broadcasterTag = message.broadcasterTag || "";
       if (message.broadcasterId === state.user?.id) state.broadcastAnnounced = true;
       $("#waiting-stream").classList.add("hidden");
+      renderScreenShelf();
     }
     if (message.type === "broadcast-stop") {
-      state.broadcasterId = null;
+      if (!message.broadcasterId || message.broadcasterId === state.broadcasterId) {
+        state.broadcasterId = null;
+        state.broadcasterTag = "";
+      }
       state.broadcastAnnounced = false;
       stopVideo();
+      renderScreenShelf();
     }
     if (message.type === "room-ended") {
       toast("O proprietário encerrou a sala.");
@@ -366,7 +407,10 @@ function connectSocket() {
     state.pendingIce.clear();
     state.remoteAudioStreams.clear();
     document.querySelectorAll("[data-peer-audio]").forEach((audio) => audio.remove());
+    state.broadcasterId = null;
+    state.broadcasterTag = "";
     stopVideo();
+    renderScreenShelf();
     state.broadcastAnnounced = false;
     state.participants = state.participants.filter((participant) => participant.user_id !== state.user?.id);
     renderParticipants(state.participants);
@@ -449,6 +493,7 @@ async function createPeer(targetId) {
         video.srcObject = streams[0];
         video.muted = true;
         $("#waiting-stream").classList.add("hidden");
+        renderScreenShelf();
       }
       return;
     }
@@ -519,7 +564,8 @@ async function syncPeers(participants) {
       }
       continue;
     }
-    if (String(state.user.id) < String(participant.user_id)) {
+    const localBroadcaster = state.screenStream && state.user.id === state.broadcasterId;
+    if (localBroadcaster || String(state.user.id) < String(participant.user_id)) {
       await createPeer(participant.user_id);
     }
   }
@@ -544,8 +590,11 @@ async function shareScreen() {
     video.srcObject = state.screenStream;
     video.muted = true;
     state.isSharing = true;
+    state.broadcasterId = state.user.id;
+    state.broadcasterTag = state.user.globalName || state.user.username;
     $("#share-screen small").textContent = "Parar";
     $("#waiting-stream").classList.add("hidden");
+    renderScreenShelf();
     state.broadcastAnnounced = true;
     state.socket.send(JSON.stringify({ type: "broadcast-start" }));
     for (const peer of state.peers.values()) {
@@ -589,7 +638,10 @@ function stopScreen() {
   $("#share-screen small").textContent = "Tela";
   state.broadcastAnnounced = false;
   $("#screen-video").srcObject = null;
+  state.broadcasterId = null;
+  state.broadcasterTag = "";
   $("#waiting-stream").classList.remove("hidden");
+  renderScreenShelf();
   if (state.socket?.readyState === WebSocket.OPEN && state.socketJoined) {
     state.socket.send(JSON.stringify({ type: "broadcast-stop" }));
   }
@@ -598,6 +650,7 @@ function stopScreen() {
 function stopVideo() {
   $("#screen-video").srcObject = null;
   $("#waiting-stream").classList.remove("hidden");
+  renderScreenShelf();
 }
 
 function cleanupRoom() {
@@ -664,6 +717,11 @@ function setupEvents() {
   $("#toggle-public-rooms").addEventListener("click", () => {
     $("#rooms-grid").classList.toggle("hidden");
   });
+  $("#toggle-screen-shelf").addEventListener("click", (event) => {
+    const expanded = event.currentTarget.getAttribute("aria-expanded") === "true";
+    event.currentTarget.setAttribute("aria-expanded", String(!expanded));
+    $("#screen-shelf").classList.toggle("hidden", expanded);
+  });
   $("#share-screen").addEventListener("click", shareScreen);
   $("#share-screen-main").addEventListener("click", shareScreen);
   $(".room-home").addEventListener("click", () => location.assign("/comunicacao"));
@@ -691,6 +749,8 @@ function setupEvents() {
     $("#toggle-audio").classList.toggle("muted", !state.audioEnabled);
   });
   $("#end-room").addEventListener("click", async () => {
+    if (!window.confirm("Encerrar esta sala para todos os participantes?")) return;
+    $("#end-room").disabled = true;
     try {
       await api(`/api/streams/rooms/${state.room.id}/end`, {
         method: "POST",
@@ -700,6 +760,7 @@ function setupEvents() {
       location.assign("/comunicacao");
     } catch (error) {
       toast(error.message);
+      $("#end-room").disabled = false;
     }
   });
   $("#chat-form").addEventListener("submit", async (event) => {
