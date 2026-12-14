@@ -100,7 +100,7 @@ function portalLinkReply({ title, description, buttonLabel, path }) {
       buttonLabel,
       url: new URL(path, process.env.PUBLIC_URL).toString(),
     }),
-    flags: MessageFlags.IsComponentsV2,
+    flags: MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral,
   };
 }
 
@@ -647,7 +647,7 @@ async function startBot(client, { events, db }) {
     if (interaction.guildId !== process.env.DISCORD_GUILD_ID) return;
     if (!interaction.isChatInputCommand()) return;
     try {
-      await interaction.deferReply({ ephemeral: true });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     } catch (error) {
       console.error(`Falha ao responder ao comando /${interaction.commandName}:`, error);
       return;

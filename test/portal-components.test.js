@@ -21,7 +21,7 @@ test("cria componente V2 com texto e botão de link", () => {
   assert.equal(json.components[2].components[0].url, "https://example.com/ticket");
 });
 
-test("monta resposta de portal com flag Components V2", () => {
+test("monta resposta de portal com flags Components V2 e Ephemeral", () => {
   process.env.PUBLIC_URL = "https://example.com";
   const reply = portalLinkReply({
     title: "Denúncia",
@@ -30,7 +30,7 @@ test("monta resposta de portal com flag Components V2", () => {
     path: "/report",
   });
 
-  assert.equal(reply.flags, MessageFlags.IsComponentsV2);
+  assert.equal(reply.flags, MessageFlags.IsComponentsV2 | MessageFlags.Ephemeral);
   assert.equal(reply.components[0].toJSON().components[2].components[0].url,
     "https://example.com/report");
 });
