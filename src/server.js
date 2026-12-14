@@ -626,6 +626,10 @@ function reportThreadMessages(reportId) {
   }));
 }
 
+function isUnavailableTicketChannelError(error) {
+  return [10003, 50001, 50013].includes(Number(error.code));
+}
+
 function asyncRoute(handler) {
   return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
@@ -2545,12 +2549,20 @@ app.get("/api/tickets/:id", authenticateStaff("tickets.manage"), asyncRoute(asyn
   if (ticket.status === "closed" && transcript) messages = JSON.parse(transcript.content);
   if (!messages.length && !transcriptExpired && ticket.channel_id) {
     const channel = await req.staff.guild.channels.fetch(ticket.channel_id).catch((error) => {
-      if (error.code === 10003) return null;
+      if (isUnavailableTicketChannelError(error)) {
+        console.warn(`Canal do atendimento #${ticket.id} indisponível para leitura (${error.code}).`);
+        return null;
+      }
       throw error;
     });
     if (channel?.isTextBased() && channel.messages) {
-      channelAvailable = true;
-      messages = await fetchTicketMessages(channel, 100, db, ticket.id);
+      try {
+        messages = await fetchTicketMessages(channel, 100, db, ticket.id);
+        channelAvailable = true;
+      } catch (error) {
+        if (!isUnavailableTicketChannelError(error)) throw error;
+        console.warn(`Histórico do atendimento #${ticket.id} indisponível para leitura (${error.code}).`);
+      }
     }
   }
   if (!messages.length && transcript) messages = JSON.parse(transcript.content);

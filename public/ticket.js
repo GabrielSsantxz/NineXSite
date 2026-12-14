@@ -5,6 +5,8 @@ let tickets = [];
 let selectedTicketId = null;
 let newestMessageStamp = "";
 let lastRenderedStatus = "";
+let lastRenderedMode = "";
+let ticketRefreshInFlight = false;
 const TICKET_UPLOAD_LIMITS = { files: 5, fileSize: 25 * 1024 * 1024, totalSize: 50 * 1024 * 1024 };
 const TICKET_UPLOAD_TYPES = new Set([
   "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
@@ -96,13 +98,43 @@ function bindTicketFilePicker(form, buttonId, inputId, listId, errorId) {
     picker.classList.remove("dragover");
     add(Array.from(event.dataTransfer?.files || []));
   });
-  return () => selectedFiles;
+  const getFiles = () => selectedFiles;
+  getFiles.clear = () => {
+    selectedFiles = [];
+    error.hidden = true;
+    render();
+  };
+  return getFiles;
 }
 
 function statusName(ticket) {
   if (ticket.status === "closed") return "Encerrado";
   if (ticket.conversation_status === "resolved") return "Aguardando avaliação";
   return ticket.conversation_status === "waiting_member" ? "Aguardando você" : "Aguardando equipe";
+}
+
+function ticketMode(ticket) {
+  if (ticket.status === "closed") return "closed";
+  return ticket.conversation_status === "resolved" ? "closing" : "open";
+}
+
+function renderTicketList() {
+  const list = document.querySelector("#ticket-list");
+  if (!list) return;
+  list.innerHTML = tickets.length ? tickets.map((ticket) => {
+    const category = categories.find((item) => item.id === ticket.category)?.name || ticket.category;
+    const pendingClose = ticketMode(ticket) === "closing";
+    return `<button class="report-ticket-item ${Number(ticket.id) === Number(selectedTicketId) ? "active" : ""}" type="button" data-ticket-open="${ticket.id}">
+      <span class="report-ticket-top"><strong>Atendimento #${ticket.id}</strong><span class="badge ${ticket.status === "closed" ? "" : pendingClose ? "amber" : "green"}">${statusName(ticket)}</span></span>
+      <span class="report-ticket-target">${escapeHtml(ticket.subject)} · ${escapeHtml(category)}</span>
+      <span class="report-ticket-preview">${ticket.priority === "urgent" ? "Urgente · " : ticket.priority === "high" ? "Prioridade alta · " : ""}${dateLabel(ticket.updated_at)}</span>
+    </button>`;
+  }).join("") : `<p class="report-list-empty">Seus atendimentos aparecerão aqui após o primeiro envio.</p>`;
+  list.querySelectorAll("[data-ticket-open]").forEach((button) => button.addEventListener("click", () => {
+    selectedTicketId = Number(button.dataset.ticketOpen);
+    renderTicketList();
+    showThread(selectedTicketId).catch(showError);
+  }));
 }
 
 function renderShell() {
@@ -118,20 +150,7 @@ function renderShell() {
       <section id="ticket-main" class="report-main"></section>
     </div>
     <footer class="appeal-footer report-footer"><a href="/">Voltar ao NineX</a><span>Somente você e a equipe autorizada podem ver seus atendimentos.</span></footer>`;
-  const list = document.querySelector("#ticket-list");
-  list.innerHTML = tickets.length ? tickets.map((ticket) => {
-    const category = categories.find((item) => item.id === ticket.category)?.name || ticket.category;
-    return `<button class="report-ticket-item ${Number(ticket.id) === Number(selectedTicketId) ? "active" : ""}" type="button" data-ticket-open="${ticket.id}">
-      <span class="report-ticket-top"><strong>Atendimento #${ticket.id}</strong><span class="badge ${ticket.status === "closed" ? "" : "green"}">${statusName(ticket)}</span></span>
-      <span class="report-ticket-target">${escapeHtml(ticket.subject)} · ${escapeHtml(category)}</span>
-      <span class="report-ticket-preview">${ticket.priority === "urgent" ? "Urgente · " : ticket.priority === "high" ? "Prioridade alta · " : ""}${dateLabel(ticket.updated_at)}</span>
-    </button>`;
-  }).join("") : `<p class="report-list-empty">Seus atendimentos aparecerão aqui após o primeiro envio.</p>`;
-  list.querySelectorAll("[data-ticket-open]").forEach((button) => button.addEventListener("click", () => {
-    selectedTicketId = Number(button.dataset.ticketOpen);
-    renderShell();
-    showThread(selectedTicketId).catch(showError);
-  }));
+  renderTicketList();
   document.querySelector("#new-ticket").addEventListener("click", showNewTicketForm);
   if (selectedTicketId && tickets.some((ticket) => Number(ticket.id) === Number(selectedTicketId))) {
     showThread(selectedTicketId).catch(showError);
@@ -143,6 +162,8 @@ function renderShell() {
 
 function showNewTicketForm() {
   selectedTicketId = null;
+  lastRenderedMode = "";
+  renderTicketList();
   const main = document.querySelector("#ticket-main");
   main.innerHTML = `<form id="ticket-create-form" class="card content-card appeal-submit report-create-form">
     <div class="report-form-heading"><span class="report-form-icon">+</span><div><h2>Novo atendimento</h2><p>Escolha o assunto e conte à equipe como podemos ajudar.</p></div></div>
@@ -216,18 +237,21 @@ function messageMarkup(message) {
 
 async function showThread(id, response = null) {
   const data = response || await request(`/api/my/tickets/${id}`);
+  if (Number(id) !== Number(selectedTicketId)) return;
   const { ticket, messages } = data;
   newestMessageStamp = messages.length ? String(messages[messages.length - 1].createdAt) : "";
   lastRenderedStatus = `${ticket.status}:${ticket.conversation_status}:${ticket.rating_deadline || ""}`;
+  lastRenderedMode = ticketMode(ticket);
   const closed = ticket.status === "closed";
   const closing = !closed && ticket.conversation_status === "resolved";
+  const badgeClass = closed ? "" : closing ? "amber" : "green";
   const main = document.querySelector("#ticket-main");
   if (!main) return;
   const transcriptNotice = data.transcriptExpired
     ? "A cópia desta conversa expirou conforme a retenção configurada; o canal original pode continuar no Discord."
     : "";
   main.innerHTML = `<section class="card report-thread-card">
-    <header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar staff">NX</span><div><span class="eyebrow">NINEX · EQUIPE DE SUPORTE</span><h2>Atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · Criado ${dateLabel(ticket.created_at)}</p></div></div><span class="badge ${closed ? "" : "green"}">${statusName(ticket)}</span></header>
+    <header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar staff">NX</span><div><span class="eyebrow">NINEX · EQUIPE DE SUPORTE</span><h2>Atendimento #${ticket.id}</h2><p>${escapeHtml(ticket.subject)} · Criado ${dateLabel(ticket.created_at)}</p></div></div><span id="ticket-status" class="badge ${badgeClass}">${statusName(ticket)}</span></header>
     <div id="ticket-conversation" class="report-conversation">${messages.map(messageMarkup).join("") || `<p class="subtle-copy">${transcriptNotice || "A conversa ainda não possui mensagens."}</p>`}</div>
     ${closed
       ? `<div class="report-closed-note">${ticket.rating ? `Obrigado por avaliar este atendimento: ${ticket.rating}/5.` : "O prazo de avaliação foi encerrado."}<p>${escapeHtml(transcriptNotice || "Este atendimento foi encerrado. Abra um novo caso se precisar de mais ajuda.")}</p></div>`
@@ -263,20 +287,77 @@ async function showThread(id, response = null) {
         headers: { "x-csrf-token": session.csrf },
         body: payload,
       });
-      await loadTickets(ticket.id);
     } catch (requestError) {
       button.disabled = false;
       error.textContent = requestError.message;
       error.hidden = false;
+      return;
     }
+    textarea.value = "";
+    getFiles.clear();
+    try {
+      await refreshSelectedTicket();
+    } catch (refreshError) {
+      console.error("Mensagem enviada, mas não foi possível atualizar a conversa:", refreshError);
+      error.textContent = "Mensagem enviada, mas a conversa não atualizou. Ela será sincronizada automaticamente.";
+      error.hidden = false;
+    }
+    button.disabled = false;
   });
+}
+
+async function refreshSelectedTicket(data = null) {
+  if (!selectedTicketId) return;
+  const ticketId = Number(selectedTicketId);
+  const [detail, listing] = await Promise.all([
+    data ? Promise.resolve(data) : request(`/api/my/tickets/${ticketId}`),
+    request("/api/my/tickets"),
+  ]);
+  if (Number(selectedTicketId) !== ticketId || Number(detail.ticket.id) !== ticketId) return;
+  tickets = listing.tickets;
+  if (!tickets.some((ticket) => Number(ticket.id) === ticketId)) {
+    selectedTicketId = null;
+    renderTicketList();
+    showNewTicketForm();
+    return;
+  }
+  renderTicketList();
+  if (ticketMode(detail.ticket) !== lastRenderedMode) {
+    await showThread(selectedTicketId, detail);
+    return;
+  }
+  const conversation = document.querySelector("#ticket-conversation");
+  if (!conversation) {
+    await showThread(selectedTicketId, detail);
+    return;
+  }
+  const wasAtBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 80;
+  conversation.innerHTML = detail.messages.map(messageMarkup).join("")
+    || `<p class="subtle-copy">${detail.transcriptExpired
+      ? "A cópia desta conversa expirou conforme a retenção configurada; o canal original pode continuar no Discord."
+      : "A conversa ainda não possui mensagens."}</p>`;
+  if (wasAtBottom) conversation.scrollTop = conversation.scrollHeight;
+  newestMessageStamp = detail.messages.length
+    ? String(detail.messages[detail.messages.length - 1].createdAt) : "";
+  lastRenderedStatus = `${detail.ticket.status}:${detail.ticket.conversation_status}:${detail.ticket.rating_deadline || ""}`;
+  const badge = document.querySelector("#ticket-status");
+  if (badge) {
+    badge.textContent = statusName(detail.ticket);
+    badge.className = `badge ${detail.ticket.status === "closed" ? "" : detail.ticket.conversation_status === "resolved" ? "amber" : "green"}`;
+  }
 }
 
 async function loadTickets(selected = selectedTicketId) {
   tickets = (await request("/api/my/tickets")).tickets;
   selectedTicketId = selected && tickets.some((ticket) => Number(ticket.id) === Number(selected))
     ? Number(selected) : null;
-  renderShell();
+  if (!document.querySelector("#ticket-list")) {
+    renderShell();
+    return;
+  }
+  renderTicketList();
+  if (selectedTicketId) await showThread(selectedTicketId);
+  else showNewTicketForm();
 }
 
 async function load() {
@@ -294,18 +375,19 @@ async function load() {
   await loadTickets(null);
   window.setInterval(async () => {
     if (!selectedTicketId || document.visibilityState !== "visible") return;
-    const composer = document.querySelector("#ticket-reply-form textarea");
-    if (composer && composer.value.trim()) return;
+    if (ticketRefreshInFlight) return;
+    ticketRefreshInFlight = true;
     try {
       const data = await request(`/api/my/tickets/${selectedTicketId}`);
       const stamp = data.messages.length ? String(data.messages[data.messages.length - 1].createdAt) : "";
       if (stamp !== newestMessageStamp
         || `${data.ticket.status}:${data.ticket.conversation_status}:${data.ticket.rating_deadline || ""}` !== lastRenderedStatus) {
-        const selected = selectedTicketId;
-        await loadTickets(selected);
+        await refreshSelectedTicket(data);
       }
     } catch (error) {
       if (error.status !== 401) console.error("Não foi possível atualizar o atendimento:", error);
+    } finally {
+      ticketRefreshInFlight = false;
     }
   }, 8000);
 }
