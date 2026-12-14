@@ -1074,12 +1074,7 @@ async function renderPage() {
   }
 }
 
-async function renderStreams() {
-  if (state.streamSocket && state.streamSocket.readyState === WebSocket.OPEN && state.activeStreamRoom) return;
-  state.streamPeers ||= new Map();
-  state.streamLocalScreen = null;
-  state.streamLocalMic = null;
-  state.activeStreamRoom = state.activeStreamRoom || null;
+async function renderStreamsLegacy() {
   let data;
   try {
     data = await api("/api/streams/rooms");
@@ -1163,7 +1158,7 @@ async function renderStreams() {
   if (state.activeStreamRoom) setupActiveStreamUi();
 }
 
-function showCreateStreamModal() {
+function showCreateStreamModalLegacy() {
   showModal(`
     <form id="create-stream-form" class="modal-form">
       <h2 class="section-title">Criar sala</h2>
@@ -1375,6 +1370,108 @@ async function leaveStreamRoom() {
   await renderStreams();
 }
 
+async function renderStreams() {
+  let data;
+  try {
+    data = await api("/api/streams/rooms");
+  } catch (error) {
+    document.querySelector("#page-content").innerHTML = `${pageHeading("streams")}<article class="card content-card">${emptyState("Transmissões indisponíveis", error.message, "refresh")}</article>`;
+    return;
+  }
+  const activeParticipants = data.rooms.reduce((total, room) => total + room.participant_count, 0);
+  const liveRooms = data.rooms.filter((room) => room.broadcaster_id).length;
+  document.querySelector("#page-content").innerHTML = `
+    ${pageHeading("streams", `<a class="button primary" href="/comunicacao">${icon("arrow")}Abrir comunicação</a>`)}
+    <div class="stream-overview">
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("monitor")}</span><div><span>Salas ativas</span><strong>${data.rooms.length}</strong></div></article>
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("users")}</span><div><span>Participantes</span><strong>${activeParticipants}</strong></div></article>
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("video")}</span><div><span>Transmitindo agora</span><strong>${liveRooms}</strong></div></article>
+    </div>
+    <section class="card stream-room-library">
+      <div class="stream-library-heading">
+        <div><span class="eyebrow">Comunidade</span><h2 class="section-title">Salas ao vivo</h2><p>Entre para conversar, ativar o microfone ou compartilhar sua tela.</p></div>
+        <button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>
+      </div>
+      <div class="stream-room-grid">
+        ${data.rooms.map((room) => `
+          <article class="card stream-room-card">
+            <div class="stream-room-top"><span class="status-dot ${room.broadcaster_id ? "live" : ""}"></span><span>${room.broadcaster_id ? "Transmitindo" : "Sala ativa"}</span><span class="stream-room-privacy">${room.is_private ? "Privada" : "Pública"}</span></div>
+            <h3>${escapeHtml(room.name)}</h3>
+            <div class="stream-room-capacity"><span>${room.participant_count} de ${room.max_participants} participantes</span><span>${Math.round((room.participant_count / room.max_participants) * 100)}%</span></div>
+            <div class="stream-capacity-track"><span style="width:${Math.min(100, (room.participant_count / room.max_participants) * 100)}%"></span></div>
+            <button class="button stream-open-room" data-room-id="${escapeHtml(room.id)}" ${room.is_private ? 'data-private="true"' : ""}>${icon("arrow")}${room.is_private ? "Usar convite" : "Entrar na sala"}</button>
+          </article>`).join("") || `<div class="stream-empty">${emptyState("Nenhuma sala ativa", "Crie uma sala e compartilhe o link com os participantes.", "monitor")}</div>`}
+      </div>
+    </section>
+  `;
+  document.querySelector("#create-stream-room")?.addEventListener("click", () => showCreateStreamModal(data.settings));
+  document.querySelectorAll(".stream-open-room").forEach((button) => button.addEventListener("click", () => {
+    const room = data.rooms.find((item) => item.id === button.dataset.roomId);
+    if (button.dataset.private === "true") {
+      showModal(`
+        <form id="join-private-stream" class="modal-form">
+          <div class="modal-head"><div><h2>Entrar na sala privada</h2><p>Informe o código de convite recebido do proprietário.</p></div><button class="icon-button" type="button" data-close-modal aria-label="Fechar">${icon("close")}</button></div>
+          <label>Código ou link do convite<input name="code" maxlength="300" autocomplete="off" required></label>
+          <div class="modal-actions"><button type="button" class="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">Continuar</button></div>
+        </form>`);
+      const form = document.querySelector("#join-private-stream");
+      form?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const value = String(new FormData(form).get("code") || "").trim();
+        const match = value.match(/\/invite\/([A-Za-z0-9]+)/);
+        const code = (match?.[1] || value).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+        if (!code) return toast("Informe um código de convite válido.", "error");
+        location.href = `/comunicacao?join=${encodeURIComponent(room.id)}&code=${encodeURIComponent(code)}`;
+      });
+    } else {
+      location.href = `/comunicacao?join=${encodeURIComponent(room.id)}`;
+    }
+  }));
+}
+
+function showCreateStreamModal(settings) {
+  const limit = Math.min(Number(settings?.max_participants) || 12, 12);
+  const canCreatePrivate = Boolean(settings?.allow_private);
+  showModal(`
+    <form id="create-stream-form" class="modal-form">
+      <div class="modal-head"><div><h2>Criar uma sala</h2><p>Defina o nome e compartilhe o convite com quem vai participar.</p></div><button class="icon-button" type="button" data-close-modal aria-label="Fechar">${icon("close")}</button></div>
+      <label>Nome da sala<input name="name" minlength="2" maxlength="60" required></label>
+      <label>Limite de participantes<input name="limit" type="number" min="2" max="${limit}" value="${limit}" required></label>
+      <label class="check-row"><input name="private" type="checkbox" ${canCreatePrivate ? "" : "disabled"}> Sala privada${canCreatePrivate ? "" : " (indisponível)"}</label>
+      <div class="modal-actions"><button type="button" class="button" data-close-modal>Cancelar</button><button type="submit" class="button primary">Criar sala</button></div>
+    </form>`);
+  document.querySelector("#create-stream-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    try {
+      const created = await api("/api/streams/rooms", {
+        method: "POST",
+        body: { name: new FormData(form).get("name"), maxParticipants: Number(new FormData(form).get("limit")), private: new FormData(form).has("private") },
+      });
+      closeModal();
+      const inviteUrl = created.inviteUrl || `${location.origin}/invite/${created.room.code}`;
+      showModal(`
+        <div class="modal-head"><div><h2>Sala criada</h2><p>O convite está pronto. Abra a sala para começar.</p></div><button class="icon-button" type="button" data-close-modal aria-label="Fechar">${icon("close")}</button></div>
+        <div class="stream-invite-link"><code>${escapeHtml(inviteUrl)}</code><button class="button primary" id="copy-stream-invite">${icon("link")}Copiar convite</button></div>
+        <div class="modal-actions"><button class="button" data-close-modal>Depois</button><button class="button primary" id="open-created-room">${icon("arrow")}Abrir sala</button></div>`);
+      document.querySelector("#copy-stream-invite")?.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(inviteUrl);
+          toast("Link de convite copiado.", "success");
+        } catch {
+          toast(inviteUrl, "success");
+        }
+      });
+      document.querySelector("#open-created-room")?.addEventListener("click", () => {
+        const code = created.room.is_private ? `&code=${encodeURIComponent(created.room.code)}` : "";
+        location.href = `/comunicacao?join=${encodeURIComponent(created.room.id)}${code}`;
+      });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+}
+
 async function renderStreamAdmin() {
   let data;
   try {
@@ -1383,33 +1480,40 @@ async function renderStreamAdmin() {
     document.querySelector("#page-content").innerHTML = `${pageHeading("stream-admin")}<article class="card content-card">${emptyState("Não foi possível carregar", error.message, "refresh")}</article>`;
     return;
   }
+  const activeRooms = data.rooms.filter((room) => room.status === "active");
+  const activeParticipants = activeRooms.reduce((total, room) => total + room.participants.length, 0);
+  const liveRooms = activeRooms.filter((room) => room.broadcaster_id).length;
   document.querySelector("#page-content").innerHTML = `
     ${pageHeading("stream-admin")}
+    <div class="stream-overview stream-admin-overview">
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("monitor")}</span><div><span>Salas ativas</span><strong>${activeRooms.length}</strong></div></article>
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("users")}</span><div><span>Participantes conectados</span><strong>${activeParticipants}</strong></div></article>
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("video")}</span><div><span>Transmissões ativas</span><strong>${liveRooms}</strong></div></article>
+      <article class="card stream-overview-card"><span class="stream-overview-icon">${icon("history")}</span><div><span>Salas registradas</span><strong>${data.rooms.length}</strong></div></article>
+    </div>
     <div class="stream-admin-grid">
       <form id="stream-settings-form" class="card stream-settings-card">
-        <span class="eyebrow">Configuração</span>
-        <h2 class="section-title">Sistema de transmissões</h2>
+        <div class="stream-admin-card-heading"><span class="eyebrow">Configuração global</span><h2 class="section-title">Sistema de transmissões</h2><p>Defina a disponibilidade do recurso para todo o servidor.</p></div>
         <label class="check-row"><input type="checkbox" name="enabled" ${data.settings.enabled ? "checked" : ""}> Sistema habilitado</label>
         <label class="check-row"><input type="checkbox" name="allowPrivate" ${data.settings.allow_private ? "checked" : ""}> Permitir salas privadas</label>
         <label>Limite máximo de participantes<input name="maxParticipants" type="number" min="2" max="12" value="${data.settings.max_participants}"></label>
         <button class="button primary" type="submit">${icon("check")}Salvar configurações</button>
       </form>
       <article class="card stream-admin-list">
-        <span class="eyebrow">Salas</span>
-        <h2 class="section-title">${data.rooms.length} sala(s)</h2>
+        <div class="stream-admin-card-heading"><span class="eyebrow">Controle de salas</span><h2 class="section-title">Salas e participantes</h2><p>Entre com acesso administrativo, remova participantes ou encerre uma sala.</p></div>
         <form id="stream-admin-name-join" class="stream-admin-name-join">
-          <input class="input" name="name" placeholder="Nome da sala" autocomplete="off" required>
-          <button class="button primary" type="submit">${icon("arrow")}Entrar pelo nome</button>
+          <input class="input" name="name" placeholder="Buscar uma sala ativa pelo nome" autocomplete="off" required>
+          <button class="button primary" type="submit">${icon("arrow")}Entrar como admin</button>
         </form>
         ${data.rooms.map((room) => `
           <div class="stream-admin-room">
-            <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants} · ${escapeHtml(room.owner_tag)}</p></div>
+            <div class="stream-admin-room-info"><div class="stream-admin-room-title"><strong>${escapeHtml(room.name)}</strong><span class="stream-room-privacy ${room.status === "active" ? "is-active" : "is-closed"}">${room.status === "active" ? "Ativa" : "Encerrada"}</span>${room.broadcaster_id ? '<span class="stream-room-privacy is-live">Ao vivo</span>' : ""}</div><p>${room.participant_count}/${room.max_participants} participantes · Proprietário: ${escapeHtml(room.owner_tag)}</p></div>
             ${room.status === "active" ? `<div class="stream-admin-actions"><button class="button stream-admin-enter" data-room-id="${room.id}">${icon("arrow")}Entrar como admin</button><button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button></div>` : ""}
-            ${room.status === "active" ? `<div class="stream-admin-participants"><strong>Participantes (${room.participants.length})</strong>${room.participants.map((participant) => `<div><span>${escapeHtml(participant.user_tag)}${participant.user_id === room.broadcaster_id ? " · transmitindo" : ""}</span>${participant.role !== "owner" ? `<button class="button danger stream-admin-kick" data-room-id="${escapeHtml(room.id)}" data-user-id="${escapeHtml(participant.user_id)}">Remover</button>` : ""}</div>`).join("") || '<p class="subtle-copy">Sala vazia no momento.</p>'}</div>` : ""}
+            ${room.status === "active" ? `<div class="stream-admin-participants"><strong>Participantes <span>${room.participants.length}</span></strong>${room.participants.map((participant) => `<div><span>${escapeHtml(participant.user_tag)}${participant.role === "owner" ? " · proprietário" : ""}${participant.user_id === room.broadcaster_id ? " · transmitindo" : ""}</span>${participant.role !== "owner" ? `<button class="button danger stream-admin-kick" data-room-id="${escapeHtml(room.id)}" data-user-id="${escapeHtml(participant.user_id)}">Remover</button>` : ""}</div>`).join("") || '<p class="subtle-copy">Sala vazia no momento.</p>'}</div>` : ""}
           </div>`).join("") || '<p class="subtle-copy">Nenhuma sala registrada.</p>'}
       </article>
       <article class="card stream-admin-events">
-        <span class="eyebrow">Registro de atividades</span>
+        <div class="stream-admin-card-heading"><span class="eyebrow">Auditoria</span><h2 class="section-title">Atividade recente</h2><p>Eventos registrados pelo sistema de salas.</p></div>
         ${data.events.map((event) => `<div class="stream-event"><strong>${escapeHtml(event.actor_tag)}</strong><span>${escapeHtml(event.action)}</span><time>${escapeHtml(event.created_at)}</time></div>`).join("") || '<p class="subtle-copy">Nenhuma atividade.</p>'}
       </article>
     </div>`;

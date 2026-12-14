@@ -731,7 +731,8 @@ async function init() {
   window.setInterval(() => {
     if (!state.room) loadRooms();
   }, 15_000);
-  const roomQuery = new URLSearchParams(location.search).get("room");
+  const params = new URLSearchParams(location.search);
+  const roomQuery = params.get("room");
   if (roomQuery && state.user) {
     try {
       const joined = await api(`/api/streams/rooms/${encodeURIComponent(roomQuery)}/admin-join`, {
@@ -746,6 +747,18 @@ async function init() {
     } catch (error) {
       toast(error.message);
     }
+  }
+  const joinQuery = params.get("join");
+  if (joinQuery) {
+    if (!state.user) {
+      location.assign(discordLoginUrl());
+      return;
+    }
+    const rawCode = params.get("code") || "";
+    const inviteMatch = rawCode.match(/\/invite\/([A-Za-z0-9]+)/);
+    const code = (inviteMatch?.[1] || rawCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+    if (await joinRoom(joinQuery, code)) history.replaceState(null, "", "/comunicacao");
+    return;
   }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9]+)$/);
   if (inviteMatch && state.user) {
