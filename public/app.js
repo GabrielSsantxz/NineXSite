@@ -843,16 +843,20 @@ function ticketQueueItem(ticket, categories, selected) {
   </button>`;
 }
 
-function ticketChatHistoryMarkup(detail) {
-  const { ticket, messages, channelAvailable, transcriptExpired } = detail;
-  return messages.length
-    ? messages.map((message) => `<div class="report-chat-row ${message.authorId === state.user.id ? "own" : ""}">
+function ticketChatMessageMarkup(message) {
+  return `<div class="report-chat-row ${message.authorId === state.user.id ? "own" : ""}" data-ticket-message-id="${escapeHtml(message.id)}">
       <span class="report-chat-avatar ${message.authorId === state.user.id ? "staff" : "reporter"}">${escapeHtml(String(message.author || "?").slice(0, 2).toUpperCase())}</span>
       <article class="report-message"><header><strong>${escapeHtml(message.author || "Membro")}<span>${message.authorType === "staff" ? "Equipe" : message.authorId === state.user.id ? "Você" : escapeHtml(message.authorId || "Discord")}</span></strong><time>${formatDate(message.createdAt)}</time></header>
         ${message.content ? `<p class="ticket-message">${escapeHtml(message.content).replace(/\n/g, "<br>")}</p>` : ""}
         ${message.attachments?.length ? `<div class="report-attachment-grid">${message.attachments.map(ticketAttachmentMarkup).join("")}</div>` : ""}
       </article>
-    </div>`).join("")
+    </div>`;
+}
+
+function ticketChatHistoryMarkup(detail) {
+  const { messages, channelAvailable, transcriptExpired } = detail;
+  return messages.length
+    ? messages.map(ticketChatMessageMarkup).join("")
     : `<div class="ticket-chat-empty ticket-chat-empty-inline"><strong>${transcriptExpired ? "A transcrição expirou" : channelAvailable ? "Conversa iniciada" : "Canal indisponível"}</strong><p>${transcriptExpired ? "O canal original ainda pode estar disponível no Discord." : channelAvailable ? "Envie uma mensagem para começar a conversa." : "O canal do Discord foi removido ou não está mais disponível."}</p></div>`;
 }
 
@@ -1015,10 +1019,25 @@ async function refreshTicketConversation(ticketId) {
   if (state.page !== "tickets" || Number(state.selectedTicketId) !== Number(ticketId)) return;
 
   const messages = document.querySelector("#ticket-chat-messages");
-  if (messages) {
+  if (messages && detail.messages.length) {
     const wasAtBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
-    messages.innerHTML = ticketChatHistoryMarkup(detail);
-    if (wasAtBottom) messages.scrollTop = messages.scrollHeight;
+    const incomingIds = new Set(detail.messages.map((message) => String(message.id)));
+    const currentRows = [...messages.querySelectorAll("[data-ticket-message-id]")];
+    for (const row of currentRows) {
+      if (!incomingIds.has(row.dataset.ticketMessageId)) row.remove();
+    }
+    messages.querySelector(".ticket-chat-empty-inline")?.remove();
+    const existingIds = new Set(
+      [...messages.querySelectorAll("[data-ticket-message-id]")].map((row) => row.dataset.ticketMessageId),
+    );
+    let appendedMessage = false;
+    for (const message of detail.messages) {
+      if (existingIds.has(String(message.id))) continue;
+      messages.insertAdjacentHTML("beforeend", ticketChatMessageMarkup(message));
+      existingIds.add(String(message.id));
+      appendedMessage = true;
+    }
+    if (wasAtBottom && appendedMessage) messages.scrollTop = messages.scrollHeight;
   }
 
   const ticket = detail.ticket;
@@ -1030,18 +1049,26 @@ async function refreshTicketConversation(ticketId) {
   const stateSelect = document.querySelector(`[data-ticket-state="${ticketId}"]`);
   if (stateSelect) stateSelect.value = ticket.conversation_status;
 
-  const queue = document.querySelector(".ticket-queue-list");
-  if (queue) {
-    const scrollTop = queue.scrollTop;
-    queue.innerHTML = data.tickets.map((item) => ticketQueueItem(
-      item, data.categories, Number(item.id) === Number(state.selectedTicketId),
-    )).join("") || emptyState("Fila vazia", "Nenhum atendimento encontrado.", "ticket");
-    queue.scrollTop = scrollTop;
-    queue.querySelectorAll("[data-ticket-select]").forEach((button) => button.addEventListener("click", () => {
-      state.selectedTicketId = Number(button.dataset.ticketSelect);
-      renderTickets();
-    }));
+  const queueItem = document.querySelector(`.ticket-queue-list [data-ticket-select="${Number(ticketId)}"]`);
+  const listedTicket = data.tickets.find((item) => Number(item.id) === Number(ticketId));
+  if (queueItem && listedTicket) {
+    const badge = queueItem.querySelector(".ticket-queue-item-top .badge");
+    if (badge) {
+      badge.textContent = ticketStatusLabel(listedTicket);
+      badge.className = `badge ${listedTicket.status === "closed" ? "" : listedTicket.conversation_status === "waiting_staff" ? "amber" : "green"}`;
+    }
+    const updatedAt = queueItem.querySelector(".ticket-queue-item-bottom time");
+    if (updatedAt) updatedAt.textContent = formatDate(listedTicket.updated_at);
   }
+
+  const metricValues = document.querySelectorAll(".ticket-metrics .stat-value");
+  if (metricValues[0]) metricValues[0].textContent = formatNumber(data.metrics?.awaiting_staff || 0);
+  if (metricValues[1]) metricValues[1].textContent = data.metrics?.average_first_response_minutes === null
+    ? "—" : `${formatNumber(data.metrics?.average_first_response_minutes)} min`;
+  if (metricValues[2]) metricValues[2].textContent = data.metrics?.average_rating === null
+    ? "—" : `${formatNumber(data.metrics?.average_rating)}/5`;
+  const metricFooters = document.querySelectorAll(".ticket-metrics .stat-foot");
+  if (metricFooters[2]) metricFooters[2].textContent = `${formatNumber(data.metrics?.rating_count || 0)} avaliações recebidas`;
 }
 
 async function renderTickets() {

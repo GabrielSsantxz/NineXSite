@@ -3470,7 +3470,13 @@ app.post("/internal/moderation", asyncRoute(async (req, res) => {
 app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));
 app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));
 app.use("/internal", (_req, res) => res.status(404).json({ error: "Rota interna não encontrada." }));
-app.use(express.static(path.join(__dirname, "..", "public"), { index: "index.html", maxAge: "1h" }));
+app.use(express.static(path.join(__dirname, "..", "public"), {
+  index: "index.html",
+  maxAge: "1h",
+  setHeaders(res, filePath) {
+    if (/\.(?:html|js)$/.test(filePath)) res.setHeader("Cache-Control", "no-cache");
+  },
+}));
 app.get("/invite/:code", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "comunicacao.html")));
 app.get("/appeal", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "appeal.html")));
 app.get("/report", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "report.html")));
