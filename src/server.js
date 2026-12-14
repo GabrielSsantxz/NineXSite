@@ -434,6 +434,7 @@ const authenticateStaff = (permission) => asyncRoute(async (req, res, next) => {
 const authenticateGuildMember = () => asyncRoute(async (req, res, next) => {
   try {
     if (!req.session.discordId) return res.status(401).json({ error: "Entre com o Discord para continuar." });
+    if (!GUILD_ID) return res.status(503).json({ error: "O servidor Discord não está configurado." });
     if (!client.isReady()) return res.status(503).json({ error: "O bot Discord está desconectado." });
     const guild = await client.guilds.fetch(GUILD_ID);
     const member = await fetchVerifiedMember(guild, req.session.discordId);
@@ -609,6 +610,7 @@ app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
     } else throw error;
   }
   const access = member ? getActorAccess(member, db, guild.id) : { roleIds: [] };
+  if (member) verifiedMembers.set(member.id, { member, expiresAt: Date.now() + 30_000 });
   const memberPage = returnTo === "/appeal" || (returnTo === "/report" && Boolean(member))
     || /^\/comunicacao(?:\?(?:room|join)=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?)?$/.test(returnTo)
     || /^\/invite\/[A-Za-z0-9]+$/.test(returnTo);
