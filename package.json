@@ -9,7 +9,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test",
-    "check": "node --check src/server.js && node --check src/database.js && node --check src/database-path.js && node --check src/permissions.js && node --check src/admin.js && node --check src/automations.js && node --check src/audit.js && node --check src/moderation.js && node --check src/tickets.js && node --check src/bot.js && node --check public/app.js && node --check test/database-path.test.js && node --check test/permissions.test.js && node --check test/tickets.test.js && node --check test/admin.test.js && node --check test/automations.test.js"
+    "check": "node --check src/server.js && node --check src/database.js && node --check src/database-path.js && node --check src/transmissions.js && node --check src/permissions.js && node --check src/admin.js && node --check src/automations.js && node --check src/audit.js && node --check src/moderation.js && node --check src/tickets.js && node --check src/bot.js && node --check public/app.js && node --check test/database-path.test.js && node --check test/permissions.test.js && node --check test/tickets.test.js && node --check test/admin.test.js && node --check test/automations.test.js"
   },
   "engines": {
     "node": ">=20"
@@ -20,6 +20,7 @@
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
     "express-rate-limit": "^8.1.0",
-    "helmet": "^8.1.0"
+    "helmet": "^8.1.0",
+    "ws": "^8.18.3"
   }
 }

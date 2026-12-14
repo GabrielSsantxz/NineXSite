@@ -33,6 +33,10 @@ const iconPaths = {
   note: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
   usersRound: '<path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 8v6m3-3h-6"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  mic: '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 19v3"/>',
+  video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
+  volume: '<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7m3-10a9 9 0 0 1 0 13"/>',
 };
 
 const navGroups = [
@@ -40,7 +44,8 @@ const navGroups = [
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
   { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"]] },
-  { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"]] },
+  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "site.access"]] },
+  { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "settings.manage"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
   { heading: "SISTEMA", links: [["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
 ];
@@ -63,6 +68,8 @@ const pageTitles = {
   settings: ["Segurança e acesso", "Revise o estado de autenticação, sessões e controle de permissões."],
   integration: ["Bot e comandos", "Acompanhe a conexão e os comandos disponíveis no Discord."],
   server: ["Servidor", "Resumo das configurações e atividade da comunidade."],
+  streams: ["Transmissões", "Entre em uma sala e compartilhe tela, áudio e mensagens em tempo real."],
+  "stream-admin": ["Gerenciamento de transmissões", "Controle salas, participantes, limites e configuração do sistema."],
 };
 
 const permissionNames = {
@@ -1054,6 +1061,8 @@ async function renderPage() {
     else if (page === "settings") await renderSettings();
     else if (page === "integration") await renderIntegration();
     else if (page === "server") await renderServer();
+    else if (page === "streams") await renderStreams();
+    else if (page === "stream-admin") await renderStreamAdmin();
   } catch (error) {
     if (error.message.includes("permissão") || error.message.includes("cargo")) showPermissionDenied();
     else {
@@ -1061,6 +1070,344 @@ async function renderPage() {
       document.querySelector("#retry").addEventListener("click", renderPage);
     }
   }
+}
+
+async function renderStreams() {
+  if (state.streamSocket && state.streamSocket.readyState === WebSocket.OPEN && state.activeStreamRoom) return;
+  state.streamPeers ||= new Map();
+  state.streamLocalScreen = null;
+  state.streamLocalMic = null;
+  state.activeStreamRoom = state.activeStreamRoom || null;
+  let data;
+  try {
+    data = await api("/api/streams/rooms");
+  } catch (error) {
+    document.querySelector("#page-content").innerHTML = `${pageHeading("streams")}<article class="card content-card">${emptyState("Transmissões indisponíveis", error.message, "refresh")}</article>`;
+    return;
+  }
+  document.querySelector("#page-content").innerHTML = `
+    ${pageHeading("streams")}
+    <div class="stream-layout">
+      <section class="stream-room-list">
+        <div class="card stream-create-card">
+          <div>
+            <span class="eyebrow">Salas disponíveis</span>
+            <h2 class="section-title">Comunicação ao vivo</h2>
+          </div>
+          <button class="button primary" id="create-stream-room">${icon("plus")}Criar sala</button>
+        </div>
+        <div class="stream-room-grid">
+          ${data.rooms.map((room) => `
+            <article class="card stream-room-card ${state.activeStreamRoom?.id === room.id ? "active" : ""}">
+              <div class="stream-room-top">
+                <span class="status-dot ${room.status === "active" ? "live" : ""}"></span>
+                <span>${room.is_private ? "Privada" : "Pública"}</span>
+              </div>
+              <h3>${escapeHtml(room.name)}</h3>
+              <p>${room.participant_count}/${room.max_participants} participantes</p>
+              ${room.broadcaster_id ? '<span class="stream-live-badge">Transmissão ativa</span>' : '<span class="subtle-copy">Aguardando transmissão</span>'}
+              <button class="button stream-open-room" data-room-id="${room.id}" ${room.is_private ? 'data-private="true"' : ""}>${icon("arrow")}Entrar</button>
+            </article>`).join("") || '<article class="card content-card"><p class="subtle-copy">Nenhuma sala ativa.</p></article>'}
+        </div>
+      </section>
+      <section class="stream-stage card">
+        <div class="stream-stage-header">
+          <div>
+            <span class="eyebrow">${state.activeStreamRoom ? "Sala ativa" : "Sala"}</span>
+            <h2>${state.activeStreamRoom ? escapeHtml(state.activeStreamRoom.name) : "Selecione uma sala"}</h2>
+          </div>
+          ${state.activeStreamRoom ? `<button class="icon-button" id="leave-stream" title="Sair da sala">${icon("logout")}</button>` : ""}
+        </div>
+        <div class="stream-video-area ${state.activeStreamRoom ? "" : "waiting"}">
+          ${state.activeStreamRoom ? '<video id="stream-video" autoplay playsinline></video><audio id="stream-audio" autoplay></audio>' : `<div class="stream-waiting-symbol">${icon("monitor")}<p>Ninguém está transmitindo</p></div>`}
+        </div>
+        ${state.activeStreamRoom ? `
+          <div class="stream-controls">
+            <button class="stream-control" id="toggle-mic" title="Microfone">${icon("mic")}<span>Microfone</span></button>
+            <button class="stream-control" id="toggle-speaker" title="Áudio">${icon("volume")}<span>Áudio</span></button>
+            <button class="stream-control accent" id="start-screen" title="Compartilhar tela">${icon("monitor")}<span>Transmitir</span></button>
+            <button class="stream-control danger" id="stop-stream" title="Encerrar">${icon("close")}<span>Sair</span></button>
+          </div>
+          <div class="stream-bottom">
+            <div class="stream-participants" id="stream-participants"></div>
+            <div class="stream-chat">
+              <div class="stream-chat-messages" id="stream-chat-messages"></div>
+              <form id="stream-chat-form" class="stream-chat-form">
+                <input name="message" maxlength="1000" placeholder="Enviar mensagem" autocomplete="off">
+                <button class="icon-button" type="submit" title="Enviar">${icon("arrow")}</button>
+              </form>
+            </div>
+          </div>` : ""}
+      </section>
+    </div>`;
+
+  document.querySelector("#create-stream-room")?.addEventListener("click", () => showCreateStreamModal());
+  document.querySelectorAll(".stream-open-room").forEach((button) => button.addEventListener("click", () => {
+    const room = data.rooms.find((item) => item.id === button.dataset.roomId);
+    if (button.dataset.private === "true") {
+      showModal(`
+        <form id="join-private-stream" class="modal-form">
+          <h2 class="section-title">Entrar na sala privada</h2>
+          <label>Código de convite<input name="code" maxlength="8" required></label>
+          <div class="modal-actions"><button type="button" class="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">Entrar</button></div>
+        </form>`);
+      const form = document.querySelector("#join-private-stream");
+      form?.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        await joinStreamRoom(room, new FormData(form).get("code"));
+      });
+    } else joinStreamRoom(room);
+  }));
+  if (state.activeStreamRoom) setupActiveStreamUi();
+}
+
+function showCreateStreamModal() {
+  showModal(`
+    <form id="create-stream-form" class="modal-form">
+      <h2 class="section-title">Criar sala</h2>
+      <label>Nome da sala<input name="name" minlength="2" maxlength="60" required></label>
+      <label>Limite de participantes<input name="limit" type="number" min="2" max="100" value="25" required></label>
+      <label class="check-row"><input name="private" type="checkbox"> Sala privada</label>
+      <div class="modal-actions"><button type="button" class="button" data-close-modal>Cancelar</button><button type="submit" class="button primary">Criar sala</button></div>
+    </form>`);
+  document.querySelector("#create-stream-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const created = await api("/api/streams/rooms", {
+      method: "POST",
+      body: { name: new FormData(form).get("name"), maxParticipants: Number(new FormData(form).get("limit")), private: new FormData(form).has("private") },
+    });
+    closeModal();
+    await joinStreamRoom(created.room);
+  });
+}
+
+async function joinStreamRoom(room, code = "") {
+  try {
+    const joined = await api(`/api/streams/rooms/${room.id}/join`, { method: "POST", body: { code } });
+    state.activeStreamRoom = joined.room;
+    state.streamParticipants = joined.participants;
+    closeModal();
+    await renderStreams();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function setupActiveStreamUi() {
+  await loadStreamMessages();
+  connectStreamWebSocket();
+  const leave = document.querySelector("#leave-stream");
+  leave?.addEventListener("click", leaveStreamRoom);
+  document.querySelector("#stop-stream")?.addEventListener("click", leaveStreamRoom);
+  document.querySelector("#toggle-mic")?.addEventListener("click", toggleStreamMic);
+  document.querySelector("#toggle-speaker")?.addEventListener("click", toggleStreamSpeaker);
+  document.querySelector("#start-screen")?.addEventListener("click", startScreenBroadcast);
+  document.querySelector("#stream-chat-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = event.currentTarget.elements.message;
+    if (!input.value.trim()) return;
+    await api(`/api/streams/rooms/${state.activeStreamRoom.id}/messages`, { method: "POST", body: { message: input.value } });
+    input.value = "";
+  });
+  if (state.streamParticipants) renderStreamParticipants(state.streamParticipants);
+}
+
+async function loadStreamMessages() {
+  if (!state.activeStreamRoom) return;
+  const data = await api(`/api/streams/rooms/${state.activeStreamRoom.id}/messages`);
+  renderStreamChat(data.messages);
+}
+
+function renderStreamChat(messages) {
+  const holder = document.querySelector("#stream-chat-messages");
+  if (!holder) return;
+  holder.innerHTML = messages.map((message) => `<article class="stream-chat-message"><strong>${escapeHtml(message.user_tag)}</strong><p>${escapeHtml(message.message)}</p><time>${escapeHtml(new Date(message.created_at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }))}</time></article>`).join("");
+  holder.scrollTop = holder.scrollHeight;
+}
+
+function renderStreamParticipants(participants) {
+  const holder = document.querySelector("#stream-participants");
+  if (!holder) return;
+  holder.innerHTML = `<span class="eyebrow">Participantes</span>${participants.map((participant) => `<div class="stream-participant"><span class="participant-avatar">${escapeHtml(participant.user_tag.slice(0, 2).toUpperCase())}</span><div><strong>${escapeHtml(participant.user_tag)}</strong><small>${participant.role === "owner" ? "Proprietário" : participant.role === "moderator" ? "Moderador" : "Participante"}</small></div></div>`).join("")}`;
+}
+
+function connectStreamWebSocket() {
+  if (state.streamSocket?.readyState === WebSocket.OPEN) {
+    state.streamSocket.send(JSON.stringify({ type: "join", roomId: state.activeStreamRoom.id }));
+    return;
+  }
+  const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  state.streamSocket = new WebSocket(`${protocol}//${location.host}/ws/streams`);
+  state.streamSocket.addEventListener("open", () => state.streamSocket.send(JSON.stringify({ type: "join", roomId: state.activeStreamRoom.id })));
+  state.streamSocket.addEventListener("message", (event) => handleStreamSocketMessage(JSON.parse(event.data)));
+  state.streamSocket.addEventListener("close", () => {
+    state.streamPeers?.forEach((peer) => peer.close());
+  });
+}
+
+function handleStreamSocketMessage(message) {
+  if (message.type === "presence") renderStreamParticipants(message.participants);
+  if (message.type === "chat") {
+    const holder = document.querySelector("#stream-chat-messages");
+    if (holder) {
+      holder.insertAdjacentHTML("beforeend", `<article class="stream-chat-message"><strong>${escapeHtml(message.message.user_tag)}</strong><p>${escapeHtml(message.message.message)}</p></article>`);
+      holder.scrollTop = holder.scrollHeight;
+    }
+  }
+  if (message.type === "broadcast-start") startReceivingStream(message.broadcasterId);
+  if (message.type === "offer") acceptStreamOffer(message.fromId, message.payload);
+  if (message.type === "answer") state.streamPeers?.get(message.fromId)?.setRemoteDescription(message.payload);
+  if (message.type === "ice") state.streamPeers?.get(message.fromId)?.addIceCandidate(message.payload).catch(() => {});
+  if (message.type === "broadcast-stop") stopReceivingStream();
+}
+
+async function getStreamIceServers() {
+  try { return (await api("/api/streams/ice")).iceServers; }
+  catch { return [{ urls: "stun:stun.l.google.com:19302" }]; }
+}
+
+async function createStreamPeer(targetId) {
+  const iceServers = await getStreamIceServers();
+  const peer = new RTCPeerConnection({ iceServers });
+  state.streamPeers.set(targetId, peer);
+  const screenStream = state.streamLocalScreen;
+  const micStream = state.streamLocalMic;
+  for (const stream of [screenStream, micStream]) {
+    stream?.getTracks().forEach((track) => peer.addTrack(track, stream));
+  }
+  peer.onicecandidate = ({ candidate }) => {
+    if (candidate) state.streamSocket?.send(JSON.stringify({ type: "ice", targetId, payload: candidate }));
+  };
+  peer.ontrack = ({ streams }) => {
+    const video = document.querySelector("#stream-video");
+    if (video && streams[0]) video.srcObject = streams[0];
+  };
+  return peer;
+}
+
+async function startScreenBroadcast() {
+  try {
+    state.streamLocalScreen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    state.streamSocket?.send(JSON.stringify({ type: "broadcast-start" }));
+    const video = document.querySelector("#stream-video");
+    if (video) video.srcObject = state.streamLocalScreen;
+    const activeParticipants = state.streamParticipants || [];
+    for (const participant of activeParticipants) {
+      if (participant.user_id === state.user.id) continue;
+      const peer = await createStreamPeer(participant.user_id);
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      state.streamSocket.send(JSON.stringify({ type: "offer", targetId: participant.user_id, payload: offer }));
+    }
+  } catch (error) {
+    toast(error.name === "NotAllowedError" ? "Compartilhamento cancelado." : error.message, "error");
+  }
+}
+
+async function toggleStreamMic() {
+  if (state.streamLocalMic) {
+    const track = state.streamLocalMic.getAudioTracks()[0];
+    if (track) track.enabled = !track.enabled;
+    return;
+  }
+  try {
+    state.streamLocalMic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+function toggleStreamSpeaker() {
+  const audio = document.querySelector("#stream-audio");
+  if (audio) audio.muted = !audio.muted;
+  const video = document.querySelector("#stream-video");
+  if (video) video.muted = !video.muted;
+}
+
+async function acceptStreamOffer(fromId, payload) {
+  const peer = await createStreamPeer(fromId);
+  await peer.setRemoteDescription(payload);
+  const answer = await peer.createAnswer();
+  await peer.setLocalDescription(answer);
+  state.streamSocket.send(JSON.stringify({ type: "answer", targetId: fromId, payload: answer }));
+}
+
+function startReceivingStream(broadcasterId) {
+  state.activeBroadcasterId = broadcasterId;
+  toast("Transmissão iniciada.", "success");
+}
+
+function stopReceivingStream() {
+  const video = document.querySelector("#stream-video");
+  if (video) video.srcObject = null;
+}
+
+async function leaveStreamRoom() {
+  if (!state.activeStreamRoom) return;
+  await api(`/api/streams/rooms/${state.activeStreamRoom.id}/leave`, { method: "POST", body: {} });
+  state.streamSocket?.send(JSON.stringify({ type: "broadcast-stop" }));
+  state.streamSocket?.close();
+  state.streamPeers?.forEach((peer) => peer.close());
+  state.streamPeers = new Map();
+  state.streamLocalScreen?.getTracks().forEach((track) => track.stop());
+  state.streamLocalMic?.getTracks().forEach((track) => track.stop());
+  state.streamLocalScreen = null;
+  state.streamLocalMic = null;
+  state.activeStreamRoom = null;
+  await renderStreams();
+}
+
+async function renderStreamAdmin() {
+  let data;
+  try {
+    data = await api("/api/streams/admin");
+  } catch (error) {
+    document.querySelector("#page-content").innerHTML = `${pageHeading("stream-admin")}<article class="card content-card">${emptyState("Não foi possível carregar", error.message, "refresh")}</article>`;
+    return;
+  }
+  document.querySelector("#page-content").innerHTML = `
+    ${pageHeading("stream-admin")}
+    <div class="stream-admin-grid">
+      <form id="stream-settings-form" class="card stream-settings-card">
+        <span class="eyebrow">Configuração</span>
+        <h2 class="section-title">Sistema de transmissões</h2>
+        <label class="check-row"><input type="checkbox" name="enabled" ${data.settings.enabled ? "checked" : ""}> Sistema habilitado</label>
+        <label class="check-row"><input type="checkbox" name="allowPrivate" ${data.settings.allow_private ? "checked" : ""}> Permitir salas privadas</label>
+        <label>Limite máximo de participantes<input name="maxParticipants" type="number" min="2" max="100" value="${data.settings.max_participants}"></label>
+        <button class="button primary" type="submit">${icon("check")}Salvar configurações</button>
+      </form>
+      <article class="card stream-admin-list">
+        <span class="eyebrow">Salas</span>
+        <h2 class="section-title">${data.rooms.length} sala(s)</h2>
+        ${data.rooms.map((room) => `
+          <div class="stream-admin-room">
+            <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants}</p></div>
+            ${room.status === "active" ? `<button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button>` : ""}
+          </div>`).join("") || '<p class="subtle-copy">Nenhuma sala registrada.</p>'}
+      </article>
+      <article class="card stream-admin-events">
+        <span class="eyebrow">Registro de atividades</span>
+        ${data.events.map((event) => `<div class="stream-event"><strong>${escapeHtml(event.actor_tag)}</strong><span>${escapeHtml(event.action)}</span><time>${escapeHtml(event.created_at)}</time></div>`).join("") || '<p class="subtle-copy">Nenhuma atividade.</p>'}
+      </article>
+    </div>`;
+  document.querySelector("#stream-settings-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    await api("/api/streams/settings", {
+      method: "PATCH",
+      body: {
+        enabled: form.elements.enabled.checked,
+        allowPrivate: form.elements.allowPrivate.checked,
+        maxParticipants: Number(form.elements.maxParticipants.value),
+      },
+    });
+    toast("Configurações de transmissão atualizadas.", "success");
+  });
+  document.querySelectorAll(".stream-admin-end").forEach((button) => button.addEventListener("click", async () => {
+    await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });
+    renderStreamAdmin();
+  }));
 }
 
 function showModal(content) {
@@ -1226,6 +1573,9 @@ async function start() {
       if (state.page === "channels" && update.type === "ticket") renderChannels();
       if (state.page === "server" && ["bot", "ticket", "moderation", "member", "roles"].includes(update.type)) renderServer();
       if (state.page === "integration" && update.type === "bot") renderIntegration();
+      if (["streams", "stream-admin"].includes(state.page) && update.type === "streams") {
+        state.page === "streams" ? renderStreams() : renderStreamAdmin();
+      }
       if (state.page === "members" && state.selectedProfile?.member.id === update.memberId) openProfile(update.memberId);
     });
     state.eventSource.addEventListener("access-changed", () => {

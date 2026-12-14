@@ -109,6 +109,61 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (guild_id, role_id)
   );
+  CREATE TABLE IF NOT EXISTS stream_settings (
+    guild_id TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    max_participants INTEGER NOT NULL DEFAULT 25,
+    allow_private INTEGER NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS stream_rooms (
+    id TEXT PRIMARY KEY,
+    guild_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    code TEXT NOT NULL UNIQUE,
+    is_private INTEGER NOT NULL DEFAULT 0,
+    max_participants INTEGER NOT NULL DEFAULT 25,
+    owner_id TEXT NOT NULL,
+    owner_tag TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK(status IN ('active', 'closed')),
+    broadcaster_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    closed_at TEXT
+  );
+  CREATE INDEX IF NOT EXISTS stream_rooms_guild_status
+    ON stream_rooms(guild_id, status);
+  CREATE TABLE IF NOT EXISTS stream_members (
+    room_id TEXT NOT NULL REFERENCES stream_rooms(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    user_tag TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'participant'
+      CHECK(role IN ('owner', 'moderator', 'participant')),
+    can_publish INTEGER NOT NULL DEFAULT 1,
+    joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+    left_at TEXT,
+    PRIMARY KEY(room_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS stream_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id TEXT NOT NULL REFERENCES stream_rooms(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    user_tag TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS stream_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    room_id TEXT,
+    actor_id TEXT NOT NULL,
+    actor_tag TEXT NOT NULL,
+    target_id TEXT,
+    action TEXT NOT NULL,
+    details TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 if (!db.pragma("table_info(role_permissions)").some((column) => column.name === "site_access")) {

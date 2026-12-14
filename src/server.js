@@ -2,9 +2,11 @@ require("dotenv").config();
 
 const crypto = require("node:crypto");
 const path = require("node:path");
+const http = require("node:http");
 const express = require("express");
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
+const { WebSocketServer, WebSocket } = require("ws");
 const { Client, GatewayIntentBits, Partials, PermissionFlagsBits, ChannelType } = require("discord.js");
 const db = require("./database");
 const { configuredRoles, getActorAccess, roleDefinition, validateRolePermissions } = require("./permissions");
@@ -14,6 +16,7 @@ const { updateTicketChannel } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
+const { streamSettings, makeCode, recordStreamEvent, roomList, roomParticipants } = require("./transmissions");
 const { EventEmitter } = require("node:events");
 
 const app = express();
@@ -1173,6 +1176,135 @@ app.delete("/api/announcements/:id", mutating, authenticateStaff("settings.manag
   res.json({ ok: true });
 });
 
+app.get("/api/streams/ice", authenticateStaff(), (_req, res) => {
+  const urls = [process.env.STUN_URL || "stun:stun.l.google.com:19302"];
+  if (process.env.TURN_URL) urls.push(process.env.TURN_URL);
+  const iceServers = [{ urls }];
+  if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+    iceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL });
+  }
+  res.json({ iceServers });
+});
+
+app.get("/api/streams/rooms", authenticateStaff(), (req, res) => {
+  const settings = streamSettings(db, req.staff.guild.id);
+  if (!settings.enabled) return res.status(403).json({ error: "O sistema de transmissões está desativado." });
+  res.json({ settings, rooms: roomList(db, req.staff.guild.id).filter((room) => room.status === "active") });
+});
+
+app.post("/api/streams/rooms", mutating, authenticateStaff(), (req, res) => {
+  const settings = streamSettings(db, req.staff.guild.id);
+  if (!settings.enabled) return res.status(403).json({ error: "O sistema de transmissões está desativado." });
+  const name = typeof req.body.name === "string" ? req.body.name.trim().slice(0, 60) : "";
+  if (name.length < 2) return res.status(400).json({ error: "Informe um nome com pelo menos 2 caracteres." });
+  const isPrivate = Boolean(req.body.private);
+  if (isPrivate && !settings.allow_private) return res.status(403).json({ error: "Salas privadas estão desativadas." });
+  const maxParticipants = Math.min(settings.max_participants, Math.max(2, Math.min(100, Number(req.body.maxParticipants) || settings.max_participants)));
+  let code;
+  do code = makeCode(8); while (db.prepare("SELECT id FROM stream_rooms WHERE code = ?").get(code));
+  const id = crypto.randomUUID();
+  db.prepare("INSERT INTO stream_rooms (id, guild_id, name, code, is_private, max_participants, owner_id, owner_tag) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, req.staff.guild.id, name, code, isPrivate ? 1 : 0, maxParticipants, req.staff.user.id, req.staff.user.tag);
+  db.prepare("INSERT INTO stream_members (room_id, user_id, user_tag, role, can_publish) VALUES (?, ?, ?, 'owner', 1)")
+    .run(id, req.staff.user.id, req.staff.user.tag);
+  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "room_created", details: name });
+  events.emit("update", { type: "streams" });
+  res.status(201).json({ room: db.prepare("SELECT * FROM stream_rooms WHERE id = ?").get(id) });
+});
+
+app.post("/api/streams/rooms/:id/join", mutating, authenticateStaff(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ? AND status = 'active'").get(req.params.id, req.staff.guild.id);
+  if (!room) return res.status(404).json({ error: "Sala não encontrada ou encerrada." });
+  if (room.is_private && room.owner_id !== req.staff.user.id && String(req.body.code || "").trim().toUpperCase() !== room.code) {
+    return res.status(403).json({ error: "Código de convite inválido." });
+  }
+  const count = db.prepare("SELECT COUNT(*) AS count FROM stream_members WHERE room_id = ? AND left_at IS NULL").get(room.id).count;
+  const existing = db.prepare("SELECT 1 FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.staff.user.id);
+  if (!existing && count >= room.max_participants) return res.status(409).json({ error: "Esta sala atingiu o limite de participantes." });
+  db.prepare(`
+    INSERT INTO stream_members (room_id, user_id, user_tag, role, can_publish)
+    VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET user_tag = excluded.user_tag, left_at = NULL, joined_at = datetime('now')
+  `).run(room.id, req.staff.user.id, req.staff.user.tag, room.owner_id === req.staff.user.id ? "owner" : "participant");
+  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "room_joined" });
+  events.emit("update", { type: "streams" });
+  res.json({ room, participants: roomParticipants(db, room.id) });
+});
+
+app.post("/api/streams/rooms/:id/leave", mutating, authenticateStaff(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+  if (!room) return res.status(404).json({ error: "Sala não encontrada." });
+  db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE room_id = ? AND user_id = ?").run(room.id, req.staff.user.id);
+  if (room.broadcaster_id === req.staff.user.id) db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE id = ?").run(room.id);
+  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "room_left" });
+  events.emit("update", { type: "streams" });
+  res.json({ ok: true });
+});
+
+app.post("/api/streams/rooms/:id/end", mutating, authenticateStaff(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+  if (!room) return res.status(404).json({ error: "Sala não encontrada." });
+  const member = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.staff.user.id);
+  if (!["owner", "moderator"].includes(member?.role) && !req.staff.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode encerrar esta sala." });
+  db.prepare("UPDATE stream_rooms SET status = 'closed', closed_at = datetime('now') WHERE id = ?").run(room.id);
+  db.prepare("UPDATE stream_members SET left_at = COALESCE(left_at, datetime('now')) WHERE room_id = ?").run(room.id);
+  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "room_closed" });
+  events.emit("update", { type: "streams" });
+  res.json({ ok: true });
+});
+
+app.post("/api/streams/rooms/:id/kick", mutating, authenticateStaff(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+  if (!room) return res.status(404).json({ error: "Sala não encontrada." });
+  const actor = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.staff.user.id);
+  if (!["owner", "moderator"].includes(actor?.role) && !req.staff.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
+  const targetId = typeof req.body.userId === "string" ? req.body.userId.trim() : "";
+  if (!targetId || targetId === req.staff.user.id) return res.status(400).json({ error: "Informe um participante válido." });
+  db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE room_id = ? AND user_id = ?").run(room.id, targetId);
+  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, targetId, action: "participant_removed" });
+  events.emit("update", { type: "streams" });
+  res.json({ ok: true });
+});
+
+app.get("/api/streams/rooms/:id/messages", authenticateStaff(), (req, res) => {
+  const member = db.prepare("SELECT 1 FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(req.params.id, req.staff.user.id);
+  if (!member) return res.status(403).json({ error: "Entre na sala para acessar o chat." });
+  res.json({ messages: db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE room_id = ? ORDER BY id DESC LIMIT 100").all(req.params.id).reverse() });
+});
+
+app.post("/api/streams/rooms/:id/messages", mutating, authenticateStaff(), (req, res) => {
+  const message = typeof req.body.message === "string" ? req.body.message.trim().slice(0, 1000) : "";
+  if (!message) return res.status(400).json({ error: "Escreva uma mensagem." });
+  const member = db.prepare("SELECT 1 FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(req.params.id, req.staff.user.id);
+  if (!member) return res.status(403).json({ error: "Entre na sala para enviar mensagens." });
+  const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, message) VALUES (?, ?, ?, ?)").run(req.params.id, req.staff.user.id, req.staff.user.tag, message);
+  res.status(201).json({ message: db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE id = ?").get(result.lastInsertRowid) });
+});
+
+app.get("/api/streams/admin", authenticateStaff("settings.manage"), (req, res) => {
+  res.json({
+    settings: streamSettings(db, req.staff.guild.id),
+    rooms: roomList(db, req.staff.guild.id),
+    events: db.prepare("SELECT * FROM stream_events WHERE guild_id = ? ORDER BY id DESC LIMIT 200").all(req.staff.guild.id),
+  });
+});
+
+app.patch("/api/streams/settings", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const current = streamSettings(db, req.staff.guild.id);
+  const enabled = typeof req.body.enabled === "boolean" ? req.body.enabled : Boolean(current.enabled);
+  const allowPrivate = typeof req.body.allowPrivate === "boolean" ? req.body.allowPrivate : Boolean(current.allow_private);
+  const maxParticipants = Math.max(2, Math.min(100, Number(req.body.maxParticipants) || current.max_participants));
+  db.prepare(`
+    INSERT INTO stream_settings (guild_id, enabled, max_participants, allow_private, updated_by)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id) DO UPDATE SET enabled = excluded.enabled, max_participants = excluded.max_participants,
+      allow_private = excluded.allow_private, updated_by = excluded.updated_by, updated_at = datetime('now')
+  `).run(req.staff.guild.id, enabled ? 1 : 0, maxParticipants, allowPrivate ? 1 : 0, req.staff.user.id);
+  recordStreamEvent(db, { guildId: req.staff.guild.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "stream_settings_changed" });
+  events.emit("update", { type: "streams" });
+  res.json({ settings: streamSettings(db, req.staff.guild.id) });
+});
+
 app.post("/api/automations/preview", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
   const { kind } = req.body;
   const channelId = typeof req.body.channelId === "string" ? req.body.channelId.trim() : "";
@@ -1239,7 +1371,149 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
-app.listen(PORT, () => {
+const httpServer = http.createServer(app);
+const streamSockets = new Set();
+
+function broadcastStream(roomId, payload, except = null) {
+  for (const socket of streamSockets) {
+    if (socket.readyState === WebSocket.OPEN && socket.roomId === roomId && socket !== except) {
+      socket.send(JSON.stringify(payload));
+    }
+  }
+}
+
+const streamWebSocketServer = new WebSocketServer({ server: httpServer, path: "/ws/streams" });
+streamWebSocketServer.on("connection", async (socket, request) => {
+  socket.isAlive = true;
+  socket.on("pong", () => { socket.isAlive = true; });
+
+  try {
+    const cookies = Object.fromEntries((request.headers.cookie || "").split(";").filter(Boolean).map((part) => {
+      const index = part.indexOf("=");
+      return [part.slice(0, index).trim(), part.slice(index + 1).trim()];
+    }));
+    const sessionId = validSessionCookie(cookies[COOKIE_NAME]);
+    const stored = sessionId
+      ? db.prepare("SELECT data FROM sessions WHERE sid = ? AND expires_at > ?").get(sessionId, Date.now())
+      : null;
+    if (!stored) {
+      socket.close(4001, "Sessão inválida");
+      return;
+    }
+    const session = JSON.parse(stored.data);
+    if (!session.discordId || !client.isReady()) {
+      socket.close(4003, "Acesso indisponível");
+      return;
+    }
+    const guild = await client.guilds.fetch(GUILD_ID);
+    const member = await fetchVerifiedMember(guild, session.discordId);
+    const access = getActorAccess(member, db, guild.id);
+    if (!access.can("site.access")) {
+      socket.close(4003, "Acesso não autorizado");
+      return;
+    }
+    socket.guildId = guild.id;
+    socket.userId = member.id;
+    socket.userTag = member.user.tag;
+    socket.isAdmin = access.can("settings.manage");
+    streamSockets.add(socket);
+  } catch (error) {
+    socket.close(4003, "Não foi possível validar a sessão");
+    return;
+  }
+
+  socket.on("message", (raw) => {
+    let message;
+    try {
+      message = JSON.parse(raw.toString().slice(0, 32000));
+    } catch {
+      return;
+    }
+    if (message.type === "join") {
+      const roomId = typeof message.roomId === "string" ? message.roomId : "";
+      const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ? AND status = 'active'")
+        .get(roomId, socket.guildId);
+      const member = room ? db.prepare(
+        "SELECT role, can_publish FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL",
+      ).get(room.id, socket.userId) : null;
+      if (!room || !member) {
+        socket.send(JSON.stringify({ type: "error", message: "Você não pertence a esta sala." }));
+        return;
+      }
+      socket.roomId = room.id;
+      socket.memberRole = member.role;
+      socket.canPublish = Boolean(member.can_publish);
+      broadcastStream(room.id, {
+        type: "presence",
+        participants: roomParticipants(db, room.id),
+        broadcasterId: room.broadcaster_id,
+      });
+      return;
+    }
+    if (!socket.roomId) return;
+    if (message.type === "chat") {
+      const text = typeof message.text === "string" ? message.text.trim().slice(0, 1000) : "";
+      if (!text) return;
+      const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, message) VALUES (?, ?, ?, ?)")
+        .run(socket.roomId, socket.userId, socket.userTag, text);
+      const saved = db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE id = ?")
+        .get(result.lastInsertRowid);
+      broadcastStream(socket.roomId, { type: "chat", message: saved });
+      return;
+    }
+    if (message.type === "broadcast-start") {
+      if (!socket.canPublish) {
+        socket.send(JSON.stringify({ type: "error", message: "Você não pode transmitir nesta sala." }));
+        return;
+      }
+      db.prepare("UPDATE stream_rooms SET broadcaster_id = ? WHERE id = ?").run(socket.userId, socket.roomId);
+      recordStreamEvent(db, {
+        guildId: socket.guildId, roomId: socket.roomId, actorId: socket.userId,
+        actorTag: socket.userTag, action: "broadcast_started",
+      });
+      broadcastStream(socket.roomId, { type: "broadcast-start", broadcasterId: socket.userId, broadcasterTag: socket.userTag });
+      return;
+    }
+    if (message.type === "broadcast-stop") {
+      const room = db.prepare("SELECT broadcaster_id FROM stream_rooms WHERE id = ?").get(socket.roomId);
+      if (room?.broadcaster_id === socket.userId) {
+        db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE id = ?").run(socket.roomId);
+        broadcastStream(socket.roomId, { type: "broadcast-stop", broadcasterId: socket.userId });
+      }
+      return;
+    }
+    if (["offer", "answer", "ice"].includes(message.type) && typeof message.targetId === "string") {
+      for (const target of streamSockets) {
+        if (target.readyState === WebSocket.OPEN && target.roomId === socket.roomId && target.userId === message.targetId) {
+          target.send(JSON.stringify({ type: message.type, fromId: socket.userId, payload: message.payload }));
+        }
+      }
+    }
+  });
+
+  socket.on("close", () => {
+    const roomId = socket.roomId;
+    streamSockets.delete(socket);
+    if (roomId) broadcastStream(roomId, {
+      type: "presence",
+      participants: roomParticipants(db, roomId),
+    });
+  });
+});
+
+const streamHeartbeat = setInterval(() => {
+  for (const socket of streamSockets) {
+    if (!socket.isAlive) {
+      socket.terminate();
+      continue;
+    }
+    socket.isAlive = false;
+    socket.ping();
+  }
+}, 30_000);
+streamHeartbeat.unref();
+
+httpServer.listen(PORT, () => {
   console.log(`Painel de moderação disponível em ${PUBLIC_URL}`);
   if (!isDiscordConfigured()) console.warn("Configure as variáveis Discord e SESSION_SECRET para habilitar o login.");
 });
