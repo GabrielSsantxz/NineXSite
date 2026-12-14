@@ -797,6 +797,7 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .chat-empty span { margin-top: 5px; color: #92929d; font-size: 12px; }
 .chat-message { padding: 11px 0; border-bottom-color: #ffffff0b; color: #e9e6ed; font-size: 13px; line-height: 1.5; }
 .chat-message strong { margin-bottom: 4px; color: #cbb5ff; font-size: 12px; }
+.guest-badge { margin-left: 5px; color: #a7a2ae; font-size: 9px; font-weight: 500; }
 .chat-message p { color: #d1cdd6; }
 .chat-input { grid-template-columns: minmax(0,1fr) 42px; gap: 8px; padding: 12px; }
 .chat-input input { height: 44px; border-radius: 10px; padding: 0 12px; font-size: 13px; }
@@ -828,6 +829,66 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .room-stage .stream-controls .control-end { width: 92px; color: #f0c4c8; background: #211619; }
 .room-stage .stream-controls .control-close { width: 104px; color: #ffb8bf; border-color: #e1576255; background: #4a1d22; }
 .toast { z-index: 30; border-color: #8b5cf644; border-radius: 11px; background: #17131e; font-size: 13px; }
+.identity-dialog {
+  position: fixed;
+  width: min(420px, calc(100% - 32px));
+  border: 1px solid #8b5cf644;
+  border-radius: 18px;
+  padding: 28px;
+  color: #f4f1f7;
+  background: #111116;
+  box-shadow: 0 24px 80px #000b, 0 0 48px #8b5cf61a;
+}
+.identity-dialog::backdrop { background: #050508c9; backdrop-filter: blur(7px); }
+.identity-close {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 9px;
+  color: #aaa6b1;
+  background: transparent;
+  cursor: pointer;
+  font-size: 22px;
+}
+.identity-eyebrow { color: #a78bfa; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; }
+.identity-dialog h2 { margin: 8px 0 4px; font: 600 24px "Space Grotesk", sans-serif; }
+.identity-dialog > p { margin: 0 0 20px; color: #a09ca8; font-size: 13px; }
+.guest-identity-form { display: grid; gap: 9px; }
+.guest-identity-form label { color: #cbc6d1; font-size: 12px; }
+.guest-identity-form input {
+  height: 44px;
+  border: 1px solid #ffffff1a;
+  border-radius: 10px;
+  padding: 0 12px;
+  color: #f4f1f7;
+  background: #09090c;
+  font: 13px "DM Sans", sans-serif;
+}
+.guest-identity-form input:focus { outline: 1px solid #8b5cf6; border-color: #8b5cf6; }
+.guest-identity-form button, .discord-identity button, .identity-discord-login {
+  min-height: 42px;
+  border: 1px solid #8b5cf655;
+  border-radius: 10px;
+  color: #eee7ff;
+  background: #6d28d9;
+  cursor: pointer;
+  font: 600 12px "DM Sans", sans-serif;
+}
+.discord-identity { display: grid; gap: 8px; margin-bottom: 12px; }
+.discord-identity > span { color: #92929d; font-size: 11px; }
+.discord-identity > strong { font-size: 14px; }
+.identity-discord-login {
+  width: 100%;
+  margin-top: 10px;
+  border-color: #ffffff19;
+  color: #d3cedb;
+  background: #1a1920;
+}
+.identity-dialog:has(.discord-identity:not(.hidden)) .guest-identity-form,
+.identity-dialog:has(.discord-identity:not(.hidden)) .identity-discord-login { display: none; }
 
 @media (max-width: 1050px) {
   .room-stage .stage-grid { grid-template-columns: minmax(170px, 205px) minmax(0,1fr) minmax(250px, 290px); }

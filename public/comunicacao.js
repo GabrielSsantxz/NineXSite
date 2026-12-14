@@ -1,5 +1,6 @@
 const state = {
   user: null,
+  guest: null,
   csrf: null,
   room: null,
   participants: [],
@@ -23,6 +24,16 @@ const state = {
 };
 
 const $ = (selector) => document.querySelector(selector);
+let identityResolver = null;
+let identityLoginReturnTo = "";
+
+function currentIdentity() {
+  return state.user || state.guest;
+}
+
+function currentIdentityId() {
+  return currentIdentity()?.id || null;
+}
 
 function escapeHtml(value) {
   const element = document.createElement("span");
@@ -38,8 +49,7 @@ function toast(message) {
   toast.timer = window.setTimeout(() => holder.classList.remove("visible"), 3200);
 }
 
-function discordLoginUrl() {
-  const returnTo = `${location.pathname}${location.search}`;
+function discordLoginUrl(returnTo = `${location.pathname}${location.search}`) {
   return `/auth/discord?next=${encodeURIComponent(returnTo)}`;
 }
 
@@ -57,6 +67,7 @@ async function api(url, options = {}) {
 
 function setAuthenticated(me) {
   state.user = me.user;
+  state.guest = null;
   state.csrf = me.csrf;
   $("#header-login")?.remove();
   $("#header-user").innerHTML = `<span class="user-button">${escapeHtml(me.user.globalName || me.user.username)}</span>`;
@@ -67,9 +78,73 @@ async function loadUser() {
   try {
     setAuthenticated(await api("/api/me"));
   } catch {
+    try {
+      const session = await api("/api/guest/session");
+      if (session.guest) {
+        state.guest = session.guest;
+        state.csrf = session.csrf;
+      }
+    } catch (error) {
+      toast(error.message);
+    }
     const login = () => { location.href = discordLoginUrl(); };
     $("#discord-login").addEventListener("click", login);
     $("#header-login").addEventListener("click", login);
+  }
+}
+
+function promptIdentity(returnTo = `${location.pathname}${location.search}`) {
+  const dialog = $("#identity-dialog");
+  const discordIdentity = $("#discord-identity");
+  const identity = currentIdentity();
+  if (dialog.open) return Promise.resolve(false);
+  identityLoginReturnTo = returnTo;
+  discordIdentity.classList.toggle("hidden", !state.user);
+  $("#discord-identity-name").textContent = state.user
+    ? state.user.globalName || state.user.username
+    : "";
+  $("#guest-name").value = state.guest?.globalName || state.guest?.username || "";
+  $("#identity-discord-login").classList.toggle("hidden", Boolean(state.user));
+  $("#identity-description").textContent = identity
+    ? "Confirme como quer aparecer para as outras pessoas."
+    : "Entre com sua conta Discord ou escolha um nome de convidado.";
+  if (typeof dialog.showModal !== "function") return Promise.reject(new Error("Seu navegador não oferece suporte à janela de entrada."));
+  dialog.showModal();
+  return new Promise((resolve) => {
+    identityResolver = resolve;
+    $("#guest-name").focus();
+  });
+}
+
+function finishIdentity(result) {
+  const dialog = $("#identity-dialog");
+  if (dialog.open) dialog.close();
+  const resolve = identityResolver;
+  identityResolver = null;
+  resolve?.(result);
+}
+
+async function submitGuestIdentity(event) {
+  event.preventDefault();
+  if (state.user) {
+    finishIdentity(true);
+    return;
+  }
+  const name = new FormData(event.currentTarget).get("name");
+  const submit = event.currentTarget.querySelector("button[type=submit]");
+  submit.disabled = true;
+  try {
+    const result = await api("/api/guest/identity", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    state.guest = result.guest;
+    state.csrf = result.csrf;
+    finishIdentity(true);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -103,7 +178,6 @@ async function loadRooms() {
     `).join("") || '<p class="room-card"><strong>Nenhuma sala ativa</strong></p>';
     holder.querySelectorAll("[data-room-id]").forEach((button) => {
       button.addEventListener("click", () => {
-        if (!state.user) return location.assign(discordLoginUrl());
         joinRoom(button.dataset.roomId);
       });
     });
@@ -118,6 +192,7 @@ async function createRoom(event) {
     location.href = discordLoginUrl();
     return;
   }
+  if (!await promptIdentity()) return;
   const form = new FormData(event.currentTarget);
   try {
     const created = await api("/api/streams/rooms", {
@@ -128,7 +203,7 @@ async function createRoom(event) {
         private: state.privateRoom,
       }),
     });
-    const entered = await joinRoom(created.room.id);
+    const entered = await joinRoom(created.room.id, "", true);
     if (created.inviteUrl) {
       if (!entered) {
         toast(`Sala criada, mas não foi possível entrar agora. Link: ${created.inviteUrl}`);
@@ -144,7 +219,9 @@ async function createRoom(event) {
   }
 }
 
-async function joinRoom(roomId, code = "") {
+async function joinRoom(roomId, code = "", identityConfirmed = false) {
+  const returnTo = `/comunicacao?join=${encodeURIComponent(roomId)}${code ? `&code=${encodeURIComponent(code)}` : ""}`;
+  if (!identityConfirmed && !await promptIdentity(returnTo)) return false;
   try {
     const joined = await api(`/api/streams/rooms/${roomId}/join`, {
       method: "POST",
@@ -163,13 +240,14 @@ async function joinRoom(roomId, code = "") {
 
 async function joinByCode(event) {
   event.preventDefault();
-  if (!state.user) {
-    location.href = discordLoginUrl();
-    return;
-  }
   const value = new FormData(event.currentTarget).get("code").trim();
   const match = value.match(/\/invite\/([A-Za-z0-9]+)$/);
   const code = (match?.[1] || value).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  await joinInviteCode(code);
+}
+
+async function joinInviteCode(code) {
+  if (!code || !await promptIdentity(`/invite/${encodeURIComponent(code)}`)) return false;
   try {
     const joined = await api(`/api/streams/invites/${encodeURIComponent(code)}/join`, {
       method: "POST",
@@ -179,8 +257,10 @@ async function joinByCode(event) {
     state.participants = joined.participants;
     state.adminRoom = false;
     showRoom();
+    return true;
   } catch (error) {
     toast(error.message);
+    return false;
   }
 }
 
@@ -192,7 +272,8 @@ function showRoom() {
   $("#stage-name").textContent = state.room.name;
   $("#stage-code").textContent = state.room.code || "";
   $("#stage-private").textContent = state.room.is_private ? "Privada" : "Pública";
-  $("#room-identity").textContent = `Conectado como ${state.user.globalName || state.user.username}.`;
+  const identity = currentIdentity();
+  $("#room-identity").textContent = `Conectado como ${identity.globalName || identity.username}${state.guest ? " (convidado)" : ""}.`;
   const inviteUrl = `${location.origin}/invite/${state.room.code}`;
   $("#room-link-input").value = inviteUrl;
   $("#people-count").textContent = String(state.participants.length);
@@ -218,7 +299,7 @@ function renderMessages(messages) {
   const holder = $("#chat-messages");
   holder.innerHTML = messages.length ? messages.map((message) => `
     <article class="chat-message">
-      <strong>${escapeHtml(message.user_tag)}</strong>
+      <strong>${escapeHtml(message.user_tag)}${message.is_guest ? ' <small class="guest-badge">Convidado</small>' : ""}</strong>
       <p>${escapeHtml(message.message)}</p>
     </article>
   `).join("") : '<div class="chat-empty"><div class="chat-empty-icon"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11.5h.01M12 11.5h.01M16 11.5h.01"/></svg></div><strong>Nenhuma mensagem ainda</strong><span>Diga oi para quem chegar</span></div>';
@@ -231,7 +312,7 @@ function appendMessage(message) {
   holder.querySelector(".chat-empty")?.remove();
   const article = document.createElement("article");
   article.className = "chat-message";
-  article.innerHTML = `<strong>${escapeHtml(message.user_tag)}</strong><p>${escapeHtml(message.message)}</p>`;
+  article.innerHTML = `<strong>${escapeHtml(message.user_tag)}${message.is_guest ? ' <small class="guest-badge">Convidado</small>' : ""}</strong><p>${escapeHtml(message.message)}</p>`;
   holder.append(article);
   holder.scrollTop = holder.scrollHeight;
 }
@@ -240,16 +321,16 @@ function renderParticipants(participants) {
   $("#people-count").textContent = String(participants.length);
   $("#watch-count").textContent = String(participants.length);
   const holder = $("#participants-list");
-  const me = participants.find((participant) => participant.user_id === state.user?.id);
+  const me = participants.find((participant) => participant.user_id === currentIdentityId());
   state.currentRole = me?.role || "participant";
   holder.innerHTML = participants.map((participant) => `
     <div class="participant">
       <span class="participant-avatar">${escapeHtml((participant.user_tag || "N").slice(0, 2).toUpperCase())}</span>
       <div>
         <strong>${escapeHtml(participant.user_tag)} ${participant.role === "owner" ? '<span class="role-badge owner" title="Dono"><svg viewBox="0 0 24 24"><path d="m3 8 4 4 5-7 5 7 4-4-2 11H5Z"/></svg></span>' : participant.role === "moderator" ? '<span class="role-badge admin" title="Administrador"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg></span>' : ""}</strong>
-        <small>${participant.role === "owner" ? "Dono" : participant.role === "moderator" ? "Administrador" : "Participante"}</small>
+        <small>${participant.is_guest ? "Convidado" : participant.role === "owner" ? "Dono" : participant.role === "moderator" ? "Administrador" : "Participante"}</small>
       </div>
-      ${["owner", "moderator"].includes(state.currentRole) && participant.role !== "owner" && participant.role !== "moderator" && participant.user_id !== state.user?.id ? `<button class="kick-participant" data-kick="${escapeHtml(participant.user_id)}" title="Remover participante"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ""}
+      ${["owner", "moderator"].includes(state.currentRole) && participant.role !== "owner" && participant.role !== "moderator" && participant.user_id !== currentIdentityId() ? `<button class="kick-participant" data-kick="${escapeHtml(participant.user_id)}" title="Remover participante"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ""}
     </div>
   `).join("");
   holder.querySelectorAll("[data-kick]").forEach((button) => {
@@ -272,7 +353,7 @@ function renderScreenShelf() {
     return;
   }
   const name = broadcaster?.user_tag || state.broadcasterTag
-    || (state.broadcasterId === state.user?.id ? state.user.globalName || state.user.username : "Participante");
+    || (state.broadcasterId === currentIdentityId() ? currentIdentity()?.globalName || currentIdentity()?.username : "Participante");
   shelf.innerHTML = `
     <button class="screen-shelf-tile" id="screen-shelf-tile" type="button" aria-label="Voltar para a transmissão de ${escapeHtml(name)}">
       <span class="screen-shelf-preview"><video id="screen-shelf-preview" muted autoplay playsinline></video><span class="screen-shelf-live"><i></i> AO VIVO</span></span>
@@ -364,7 +445,7 @@ function connectSocket() {
         state.socket.send(JSON.stringify({ type: "broadcast-start" }));
       }
     }
-    if (message.type === "kicked" && message.targetId === state.user?.id) {
+    if (message.type === "kicked" && message.targetId === currentIdentityId()) {
       toast("Você foi removido desta sala.");
       leaveRoom();
     }
@@ -372,7 +453,7 @@ function connectSocket() {
     if (message.type === "broadcast-start") {
       state.broadcasterId = message.broadcasterId;
       state.broadcasterTag = message.broadcasterTag || "";
-      if (message.broadcasterId === state.user?.id) state.broadcastAnnounced = true;
+      if (message.broadcasterId === currentIdentityId()) state.broadcastAnnounced = true;
       $("#waiting-stream").classList.add("hidden");
       renderScreenShelf();
     }
@@ -416,7 +497,12 @@ function connectSocket() {
     }
     if (message.type === "ice") {
       const peer = state.peers.get(message.fromId);
-      if (!peer) return;
+      if (!peer) {
+        const queued = state.pendingIce.get(message.fromId) || [];
+        queued.push(message.payload);
+        state.pendingIce.set(message.fromId, queued);
+        return;
+      }
       if (!peer.remoteDescription) {
         const queued = state.pendingIce.get(message.fromId) || [];
         queued.push(message.payload);
@@ -441,7 +527,7 @@ function connectSocket() {
     stopVideo();
     renderScreenShelf();
     state.broadcastAnnounced = false;
-    state.participants = state.participants.filter((participant) => participant.user_id !== state.user?.id);
+    state.participants = state.participants.filter((participant) => participant.user_id !== currentIdentityId());
     renderParticipants(state.participants);
     scheduleReconnect();
   });
@@ -483,7 +569,15 @@ async function getIceServers() {
   try {
     return (await api("/api/streams/ice")).iceServers;
   } catch {
-    return [{ urls: "stun:stun.l.google.com:19302" }];
+    return [{
+      urls: [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun2.l.google.com:19302",
+        "stun:stun3.l.google.com:19302",
+        "stun:stun4.l.google.com:19302",
+      ],
+    }];
   }
 }
 
@@ -491,8 +585,10 @@ async function createPeer(targetId) {
   const existing = state.peers.get(targetId);
   if (existing) return existing;
   const peer = new RTCPeerConnection({ iceServers: await getIceServers() });
-  peer.polite = String(state.user.id) > String(targetId);
+  peer.polite = String(currentIdentityId()) > String(targetId);
   peer.makingOffer = false;
+  peer.iceRestartAttempts = 0;
+  peer.iceRestartTimer = null;
   state.peers.set(targetId, peer);
   [state.screenStream, state.micStream].forEach((stream) => {
     stream?.getTracks().forEach((track) => peer.addTrack(track, stream));
@@ -518,10 +614,11 @@ async function createPeer(targetId) {
   peer.ontrack = ({ track, streams }) => {
     if (track.kind === "video") {
       const video = $("#screen-video");
-      if (video && streams[0]) {
-        video.srcObject = streams[0];
+      if (video) {
+        video.srcObject = streams[0] || new MediaStream([track]);
         video.muted = true;
         $("#waiting-stream").classList.add("hidden");
+        video.play().catch(() => {});
         renderScreenShelf();
       }
       return;
@@ -544,11 +641,31 @@ async function createPeer(targetId) {
     audio.srcObject = remoteStream;
   };
   peer.onconnectionstatechange = () => {
-    if (["failed", "closed"].includes(peer.connectionState)) {
+    if (peer.connectionState === "closed") {
+      window.clearTimeout(peer.iceRestartTimer);
       peer.close();
       state.peers.delete(targetId);
       state.remoteAudioStreams.delete(targetId);
       document.querySelector(`[data-peer-audio="${CSS.escape(targetId)}"]`)?.remove();
+    }
+  };
+  peer.oniceconnectionstatechange = () => {
+    if (["connected", "completed"].includes(peer.iceConnectionState)) {
+      window.clearTimeout(peer.iceRestartTimer);
+      return;
+    }
+    if (peer.iceConnectionState !== "failed" || peer.iceRestartAttempts >= 2) return;
+    peer.iceRestartAttempts += 1;
+    try {
+      peer.restartIce();
+      peer.iceRestartTimer = window.setTimeout(() => {
+        if (!["connected", "completed"].includes(peer.iceConnectionState)
+          && state.broadcasterId === targetId) {
+          toast("Não foi possível conectar à transmissão. Tente outra rede; algumas redes bloqueiam conexões sem relay.");
+        }
+      }, 8000);
+    } catch (error) {
+      toast(`Falha ao recuperar a conexão de mídia: ${error.message}`);
     }
   };
   return peer;
@@ -580,12 +697,15 @@ async function syncPeers(participants) {
       state.pendingIce.delete(participantId);
       document.querySelector(`[data-peer-audio="${CSS.escape(participantId)}"]`)?.remove();
     }
+    for (const participantId of state.pendingIce.keys()) {
+      if (!activeIds.has(participantId)) state.pendingIce.delete(participantId);
+    }
   }
   for (const participant of participants) {
-    if (participant.user_id === state.user?.id) continue;
+    if (participant.user_id === currentIdentityId()) continue;
     const existing = state.peers.get(participant.user_id);
     if (existing) {
-      if (String(state.user.id) < String(participant.user_id)
+      if (String(currentIdentityId()) < String(participant.user_id)
         && existing.localDescription?.type === "offer" && !existing.remoteDescription) {
         state.socket.send(JSON.stringify({
           type: "offer", targetId: participant.user_id, payload: existing.localDescription,
@@ -593,8 +713,8 @@ async function syncPeers(participants) {
       }
       continue;
     }
-    const localBroadcaster = state.screenStream && state.user.id === state.broadcasterId;
-    if (localBroadcaster || String(state.user.id) < String(participant.user_id)) {
+    const localBroadcaster = state.screenStream && currentIdentityId() === state.broadcasterId;
+    if (localBroadcaster || String(currentIdentityId()) < String(participant.user_id)) {
       await createPeer(participant.user_id);
     }
   }
@@ -619,8 +739,8 @@ async function shareScreen() {
     video.srcObject = state.screenStream;
     video.muted = true;
     state.isSharing = true;
-    state.broadcasterId = state.user.id;
-    state.broadcasterTag = state.user.globalName || state.user.username;
+    state.broadcasterId = currentIdentityId();
+    state.broadcasterTag = currentIdentity().globalName || currentIdentity().username;
     updateRoomControls();
     $("#waiting-stream").classList.add("hidden");
     renderScreenShelf();
@@ -744,6 +864,17 @@ function setupEvents() {
   });
   $("#create-room-form").addEventListener("submit", createRoom);
   $("#join-room-form").addEventListener("submit", joinByCode);
+  $("#guest-identity-form").addEventListener("submit", submitGuestIdentity);
+  $("#identity-cancel").addEventListener("click", () => finishIdentity(false));
+  $("#identity-dialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finishIdentity(false);
+  });
+  $("#use-discord-identity").addEventListener("click", () => finishIdentity(true));
+  $("#identity-discord-login").addEventListener("click", () => {
+    finishIdentity(false);
+    location.assign(discordLoginUrl(identityLoginReturnTo));
+  });
   $("#toggle-public-rooms").addEventListener("click", () => {
     $("#rooms-grid").classList.toggle("hidden");
   });
@@ -819,7 +950,12 @@ async function init() {
   }, 15_000);
   const params = new URLSearchParams(location.search);
   const roomQuery = params.get("room");
-  if (roomQuery && state.user) {
+  if (roomQuery) {
+    if (!state.user) {
+      location.assign(discordLoginUrl());
+      return;
+    }
+    if (!await promptIdentity()) return;
     try {
       const joined = await api(`/api/streams/rooms/${encodeURIComponent(roomQuery)}/admin-join`, {
         method: "POST",
@@ -836,10 +972,6 @@ async function init() {
   }
   const joinQuery = params.get("join");
   if (joinQuery) {
-    if (!state.user) {
-      location.assign(discordLoginUrl());
-      return;
-    }
     const rawCode = params.get("code") || "";
     const inviteMatch = rawCode.match(/\/invite\/([A-Za-z0-9]+)/);
     const code = (inviteMatch?.[1] || rawCode).replace(/[^A-Za-z0-9]/g, "").toUpperCase();
@@ -847,20 +979,7 @@ async function init() {
     return;
   }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9]+)$/);
-  if (inviteMatch && state.user) {
-    try {
-      const joined = await api(`/api/streams/invites/${inviteMatch[1]}/join`, {
-        method: "POST",
-        body: JSON.stringify({ code: inviteMatch[1] }),
-      });
-      state.room = joined.room;
-      state.participants = joined.participants;
-      state.adminRoom = false;
-      showRoom();
-    } catch (error) {
-      toast(error.message);
-    }
-  }
+  if (inviteMatch) await joinInviteCode(inviteMatch[1]);
 }
 
 init();

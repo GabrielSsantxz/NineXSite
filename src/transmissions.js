@@ -15,6 +15,19 @@ function makeCode(length = 8) {
   return code;
 }
 
+function normalizeGuestName(value) {
+  if (typeof value !== "string") return null;
+  const name = value.trim().replace(/\s+/g, " ").slice(0, 32);
+  if (name.length < 2 || /[<>]/.test(name)) return null;
+  return name;
+}
+
+function canJoinStreamRoom(room, userId, code) {
+  return !room.is_private
+    || room.owner_id === userId
+    || String(code || "").trim().toUpperCase() === room.code;
+}
+
 function recordStreamEvent(db, { guildId, roomId = null, actorId, actorTag, targetId = null, action, details = null }) {
   db.prepare(`
     INSERT INTO stream_events (guild_id, room_id, actor_id, actor_tag, target_id, action, details)
@@ -49,11 +62,20 @@ function publicRoomList(db, guildId) {
 
 function roomParticipants(db, roomId) {
   return db.prepare(`
-    SELECT user_id, user_tag, role, can_publish, joined_at
+    SELECT user_id, user_tag, is_guest, role, can_publish, joined_at
     FROM stream_members
     WHERE room_id = ? AND left_at IS NULL
     ORDER BY role = 'owner' DESC, role = 'moderator' DESC, joined_at ASC
   `).all(roomId);
 }
 
-module.exports = { streamSettings, makeCode, recordStreamEvent, roomList, publicRoomList, roomParticipants };
+module.exports = {
+  streamSettings,
+  makeCode,
+  normalizeGuestName,
+  canJoinStreamRoom,
+  recordStreamEvent,
+  roomList,
+  publicRoomList,
+  roomParticipants,
+};

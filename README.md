@@ -21,6 +21,12 @@ O arquivo de marca exibido no login e no painel é `public/ninex-logo.png`.
 
 Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL` e `DISCORD_REDIRECT_URI` com a mesma origem HTTPS e mantenha `.env` fora do controle de versão. SQLite guarda sessões, punições, notas internas, tickets e auditoria em `DATABASE_PATH`.
 
+## NineX Live
+
+Membros do servidor podem criar salas e entrar com Discord. Convidados podem entrar em salas públicas ou por link de convite; salas privadas exigem o link, e convidados não podem criar salas nem usar ferramentas administrativas. Antes de entrar, cada pessoa confirma a conta Discord ou informa um nome. A identidade de convidado é preservada na sessão assinada e aparece como “Convidado” na sala.
+
+Áudio e compartilhamento de tela usam WebRTC ponto a ponto, com vários servidores STUN padrão e uma tentativa automática de reiniciar conexões que falham. Isso não requer configuração adicional, mas não garante conexão em redes restritivas/NAT. Para essas redes, configure `TURN_URL`, `TURN_USERNAME` e `TURN_CREDENTIAL`; sem um relay TURN, algumas conexões podem não conseguir transmitir vídeo mesmo com a sinalização funcionando.
+
 ## Deploy no Railway
 
 1. Envie o projeto para um repositório GitHub e crie um projeto Railway usando esse repositório. O Railway detecta o `package.json`; use `npm start` como comando de inicialização. O servidor já escuta a porta fornecida pela variável `PORT`.

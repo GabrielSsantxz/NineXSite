@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/comunicacao.css?v=11">
+    <link rel="stylesheet" href="/comunicacao.css?v=12">
   </head>
   <body>
     <header class="public-header">
@@ -148,7 +148,27 @@
       </section>
     </main>
 
+    <dialog class="identity-dialog" id="identity-dialog" aria-labelledby="identity-title">
+      <button class="identity-close" id="identity-cancel" type="button" aria-label="Fechar">×</button>
+      <span class="identity-eyebrow">NINEX LIVE</span>
+      <h2 id="identity-title">Antes de entrar</h2>
+      <p id="identity-description">Escolha como quer aparecer nesta sala.</p>
+      <div class="discord-identity hidden" id="discord-identity">
+        <span>Conta conectada</span>
+        <strong id="discord-identity-name"></strong>
+        <button type="button" id="use-discord-identity">Continuar com Discord</button>
+      </div>
+      <form class="guest-identity-form" id="guest-identity-form">
+        <label for="guest-name">Ou entre como convidado</label>
+        <input id="guest-name" name="name" minlength="2" maxlength="32" autocomplete="nickname" placeholder="Seu nome" required>
+        <button type="submit">Entrar como convidado</button>
+      </form>
+      <button class="identity-discord-login" id="identity-discord-login" type="button">
+        Conectar conta Discord
+      </button>
+    </dialog>
+
     <div class="toast" id="toast" role="status"></div>
-    <script src="/comunicacao.js?v=12" defer></script>
+    <script src="/comunicacao.js?v=13" defer></script>
   </body>
 </html>

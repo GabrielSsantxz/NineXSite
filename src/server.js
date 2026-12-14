@@ -16,7 +16,16 @@ const { updateTicketChannel } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
-const { streamSettings, makeCode, recordStreamEvent, roomList, publicRoomList, roomParticipants } = require("./transmissions");
+const {
+  streamSettings,
+  makeCode,
+  normalizeGuestName,
+  canJoinStreamRoom,
+  recordStreamEvent,
+  roomList,
+  publicRoomList,
+  roomParticipants,
+} = require("./transmissions");
 const { EventEmitter } = require("node:events");
 
 const app = express();
@@ -254,9 +263,57 @@ function requireCsrf(req, res, next) {
   next();
 }
 
+function requireSameOrigin(req, res, next) {
+  let trustedOrigin;
+  try {
+    trustedOrigin = new URL(PUBLIC_URL).origin;
+  } catch (error) {
+    return next(new Error("PUBLIC_URL invalida."));
+  }
+  if (!req.get("origin") || req.get("origin") !== trustedOrigin) {
+    return res.status(403).json({ error: "Requisição bloqueada. Atualize a página e tente novamente." });
+  }
+  next();
+}
+
+const authenticateStreamUser = () => asyncRoute(async (req, res, next) => {
+  try {
+    if (req.session.discordId) {
+      if (!client.isReady()) return res.status(503).json({ error: "O bot Discord está desconectado." });
+      const guild = await client.guilds.fetch(GUILD_ID);
+      const member = await fetchVerifiedMember(guild, req.session.discordId);
+      const access = getActorAccess(member, db, guild.id);
+      req.streamUser = { guild, member, access, user: member.user, isGuest: false };
+      return next();
+    }
+    if (req.session.guestId && req.session.guestTag && GUILD_ID) {
+      req.streamUser = {
+        guild: { id: GUILD_ID },
+        member: null,
+        access: null,
+        isGuest: true,
+        user: {
+          id: req.session.guestId,
+          tag: req.session.guestTag,
+          username: req.session.guestTag,
+          globalName: req.session.guestTag,
+        },
+      };
+      return next();
+    }
+    return res.status(401).json({ error: "Entre com o Discord ou informe um nome para continuar." });
+  } catch (error) {
+    if ([10004, 10007, 10013].includes(error.code)) {
+      return res.status(403).json({ error: "Você precisa pertencer ao servidor Discord." });
+    }
+    return next(error);
+  }
+});
+
 const mutating = [requireCsrf];
 const oauthLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: "draft-8", legacyHeaders: false });
 const moderationLimiter = rateLimit({ windowMs: 60 * 1000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false });
+const guestIdentityLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: "draft-8", legacyHeaders: false });
 
 app.get("/api/status", (_req, res) => {
   const required = ["DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID", "DISCORD_REDIRECT_URI", "SESSION_SECRET"];
@@ -276,7 +333,7 @@ app.get("/auth/discord", oauthLimiter, (req, res) => {
   const state = crypto.randomBytes(32).toString("hex");
   req.session.oauthState = state;
   const requestedReturn = typeof req.query.next === "string" ? req.query.next : "";
-  req.session.oauthReturnTo = /^\/comunicacao(?:\?room=[A-Za-z0-9-]+)?$/.test(requestedReturn)
+  req.session.oauthReturnTo = /^\/comunicacao(?:\?(?:room=[A-Za-z0-9-]+|join=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?))?$/.test(requestedReturn)
     || /^\/invite\/[A-Za-z0-9]+$/.test(requestedReturn)
     ? requestedReturn
     : "/";
@@ -334,7 +391,8 @@ app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
   }
   const access = getActorAccess(member, db, guild.id);
   const returnTo = req.session.oauthReturnTo || "/";
-  const communicationPage = returnTo === "/comunicacao" || /^\/invite\/[A-Za-z0-9]+$/.test(returnTo);
+  const communicationPage = /^\/comunicacao(?:\?(?:room|join)=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?)?$/.test(returnTo)
+    || /^\/invite\/[A-Za-z0-9]+$/.test(returnTo);
   if (!access.roleIds.length && !communicationPage) return res.redirect("/?login=unauthorized");
   const oldId = req.sessionId;
   req.sessionId = crypto.randomBytes(32).toString("base64url");
@@ -352,6 +410,36 @@ app.post("/auth/logout", requireCsrf, (req, res) => {
   req.destroySession();
   if (userId) notifyAccessChanged(userId);
   res.json({ ok: true });
+});
+
+app.get("/api/guest/session", (req, res) => {
+  if (!req.session.guestId || !req.session.guestTag || !req.session.csrf) {
+    return res.json({ guest: null });
+  }
+  res.json({
+    guest: { id: req.session.guestId, username: req.session.guestTag, globalName: req.session.guestTag },
+    csrf: req.session.csrf,
+  });
+});
+
+app.post("/api/guest/identity", guestIdentityLimiter, requireSameOrigin, (req, res) => {
+  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
+    return res.status(503).json({ error: "O acesso de convidados exige SESSION_SECRET configurado com pelo menos 32 caracteres." });
+  }
+  if (req.session.discordId) return res.status(409).json({ error: "Sua sessão já está conectada ao Discord." });
+  const name = normalizeGuestName(req.body.name);
+  if (!name) return res.status(400).json({ error: "Informe um nome de 2 a 32 caracteres, sem < ou >." });
+  req.sessionId = req.sessionId || crypto.randomBytes(32).toString("base64url");
+  req.session = {
+    guestId: req.session.guestId || `guest_${crypto.randomUUID()}`,
+    guestTag: name,
+    csrf: req.session.csrf || crypto.randomBytes(32).toString("base64url"),
+  };
+  req.saveSession();
+  res.json({
+    guest: { id: req.session.guestId, username: name, globalName: name },
+    csrf: req.session.csrf,
+  });
 });
 
 app.get("/api/me", authenticateGuildMember(), (req, res) => {
@@ -1202,12 +1290,24 @@ app.delete("/api/announcements/:id", mutating, authenticateStaff("settings.manag
   res.json({ ok: true });
 });
 
-app.get("/api/streams/ice", authenticateGuildMember(), (_req, res) => {
-  const urls = [process.env.STUN_URL || "stun:stun.l.google.com:19302"];
-  if (process.env.TURN_URL) urls.push(process.env.TURN_URL);
-  const iceServers = [{ urls }];
-  if (process.env.TURN_URL && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
-    iceServers.push({ urls: process.env.TURN_URL, username: process.env.TURN_USERNAME, credential: process.env.TURN_CREDENTIAL });
+app.get("/api/streams/ice", authenticateStreamUser(), (_req, res) => {
+  const stunUrls = process.env.STUN_URL
+    ? [process.env.STUN_URL]
+    : [
+      "stun:stun.l.google.com:19302",
+      "stun:stun1.l.google.com:19302",
+      "stun:stun2.l.google.com:19302",
+      "stun:stun3.l.google.com:19302",
+      "stun:stun4.l.google.com:19302",
+    ];
+  const iceServers = [{ urls: stunUrls }];
+  if (process.env.TURN_URL) {
+    const turnServer = { urls: process.env.TURN_URL };
+    if (process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) {
+      turnServer.username = process.env.TURN_USERNAME;
+      turnServer.credential = process.env.TURN_CREDENTIAL;
+    }
+    iceServers.push(turnServer);
   }
   res.json({ iceServers });
 });
@@ -1282,7 +1382,7 @@ app.post("/api/streams/rooms", mutating, authenticateGuildMember(), (req, res) =
   });
 });
 
-app.post("/api/streams/invites/:code/join", mutating, authenticateGuildMember(), (req, res) => {
+app.post("/api/streams/invites/:code/join", mutating, authenticateStreamUser(), (req, res) => {
   const code = String(req.params.code || "").trim().toUpperCase();
   const room = db.prepare(
     "SELECT * FROM stream_rooms WHERE code = ? AND guild_id = ? AND status = 'active'",
@@ -1300,8 +1400,7 @@ function joinStreamRoomRequest(req, res) {
   if (!streamSettings(db, room.guild_id).enabled) {
     return res.status(403).json({ error: "O sistema de transmissões está desativado." });
   }
-  if (room.is_private && room.owner_id !== req.streamUser.user.id
-    && String(req.body.code || "").trim().toUpperCase() !== room.code) {
+  if (!canJoinStreamRoom(room, req.streamUser.user.id, req.body.code)) {
     return res.status(403).json({ error: "Código de convite inválido." });
   }
   const count = db.prepare(
@@ -1315,25 +1414,25 @@ function joinStreamRoomRequest(req, res) {
     return res.status(409).json({ error: "Esta sala atingiu o limite de participantes." });
   }
   db.prepare(`
-    INSERT INTO stream_members (room_id, user_id, user_tag, role, can_publish)
-    VALUES (?, ?, ?, ?, 1)
+    INSERT INTO stream_members (room_id, user_id, user_tag, is_guest, role, can_publish)
+    VALUES (?, ?, ?, ?, ?, 1)
     ON CONFLICT(room_id, user_id) DO UPDATE SET
-      user_tag = excluded.user_tag, left_at = NULL, joined_at = datetime('now')
-  `).run(room.id, req.streamUser.user.id, req.streamUser.user.tag,
+      user_tag = excluded.user_tag, is_guest = excluded.is_guest, left_at = NULL, joined_at = datetime('now')
+  `).run(room.id, req.streamUser.user.id, req.streamUser.user.tag, req.streamUser.isGuest ? 1 : 0,
     room.owner_id === req.streamUser.user.id ? "owner" : "participant");
   recordStreamEvent(db, {
     guildId: req.streamUser.guild.id, roomId: room.id, actorId: req.streamUser.user.id,
-    actorTag: req.streamUser.user.tag, action: "room_joined",
+    actorTag: req.streamUser.user.tag, action: req.streamUser.isGuest ? "guest_joined" : "room_joined",
   });
   events.emit("update", { type: "streams" });
   return res.json({ room, participants: roomParticipants(db, room.id) });
 }
 
-app.post("/api/streams/rooms/:id/join", mutating, authenticateGuildMember(), (req, res) => {
+app.post("/api/streams/rooms/:id/join", mutating, authenticateStreamUser(), (req, res) => {
   return joinStreamRoomRequest(req, res);
 });
 
-app.post("/api/streams/rooms/:id/leave", mutating, authenticateGuildMember(), (req, res) => {
+app.post("/api/streams/rooms/:id/leave", mutating, authenticateStreamUser(), (req, res) => {
   const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
   const member = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL")
@@ -1408,11 +1507,11 @@ app.post("/api/streams/rooms/:id/end", mutating, authenticateGuildMember(), (req
   res.json({ ok: true });
 });
 
-app.post("/api/streams/rooms/:id/kick", mutating, authenticateGuildMember(), (req, res) => {
+app.post("/api/streams/rooms/:id/kick", mutating, authenticateStreamUser(), (req, res) => {
   const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
   const actor = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.streamUser.user.id);
-  if (!["owner", "moderator"].includes(actor?.role) && !req.streamUser.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
+  if (!["owner", "moderator"].includes(actor?.role) && !req.streamUser.access?.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
   const targetId = typeof req.body.userId === "string" ? req.body.userId.trim() : "";
   if (!targetId || targetId === req.streamUser.user.id) return res.status(400).json({ error: "Informe um participante válido." });
   const target = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, targetId);
@@ -1430,25 +1529,26 @@ app.post("/api/streams/rooms/:id/kick", mutating, authenticateGuildMember(), (re
   res.json({ ok: true });
 });
 
-app.get("/api/streams/rooms/:id/messages", authenticateGuildMember(), (req, res) => {
+app.get("/api/streams/rooms/:id/messages", authenticateStreamUser(), (req, res) => {
   const room = db.prepare("SELECT guild_id FROM stream_rooms WHERE id = ? AND status = 'active'").get(req.params.id);
   if (!room || !streamSettings(db, room.guild_id).enabled) {
     return res.status(403).json({ error: "O chat desta sala está indisponível." });
   }
   const member = db.prepare("SELECT 1 FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(req.params.id, req.streamUser.user.id);
   if (!member) return res.status(403).json({ error: "Entre na sala para acessar o chat." });
-  res.json({ messages: db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE room_id = ? ORDER BY id DESC LIMIT 100").all(req.params.id).reverse() });
+  res.json({ messages: db.prepare("SELECT id, user_id, user_tag, is_guest, message, created_at FROM stream_messages WHERE room_id = ? ORDER BY id DESC LIMIT 100").all(req.params.id).reverse() });
 });
 
-app.post("/api/streams/rooms/:id/messages", mutating, authenticateGuildMember(), (req, res) => {
+app.post("/api/streams/rooms/:id/messages", mutating, authenticateStreamUser(), (req, res) => {
   const message = typeof req.body.message === "string" ? req.body.message.trim().slice(0, 1000) : "";
   if (!message) return res.status(400).json({ error: "Escreva uma mensagem." });
   const member = db.prepare("SELECT 1 FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(req.params.id, req.streamUser.user.id);
   if (!member) return res.status(403).json({ error: "Entre na sala para enviar mensagens." });
   const room = db.prepare("SELECT guild_id FROM stream_rooms WHERE id = ? AND status = 'active'").get(req.params.id);
   if (!room || !streamSettings(db, room.guild_id).enabled) return res.status(403).json({ error: "O chat desta sala está indisponível." });
-  const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, message) VALUES (?, ?, ?, ?)").run(req.params.id, req.streamUser.user.id, req.streamUser.user.tag, message);
-  const saved = db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE id = ?").get(result.lastInsertRowid);
+  const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, is_guest, message) VALUES (?, ?, ?, ?, ?)")
+    .run(req.params.id, req.streamUser.user.id, req.streamUser.user.tag, req.streamUser.isGuest ? 1 : 0, message);
+  const saved = db.prepare("SELECT id, user_id, user_tag, is_guest, message, created_at FROM stream_messages WHERE id = ?").get(result.lastInsertRowid);
   broadcastStream(req.params.id, { type: "chat", message: saved });
   res.status(201).json({ message: saved });
 });
@@ -1624,9 +1724,9 @@ function handleStreamSocketMessage(socket, raw) {
   if (message.type === "chat") {
     const text = typeof message.text === "string" ? message.text.trim().slice(0, 1000) : "";
     if (!text) return;
-    const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, message) VALUES (?, ?, ?, ?)")
-      .run(socket.roomId, socket.userId, socket.userTag, text);
-    const saved = db.prepare("SELECT id, user_id, user_tag, message, created_at FROM stream_messages WHERE id = ?")
+    const result = db.prepare("INSERT INTO stream_messages (room_id, user_id, user_tag, is_guest, message) VALUES (?, ?, ?, ?, ?)")
+      .run(socket.roomId, socket.userId, socket.userTag, socket.isGuest ? 1 : 0, text);
+    const saved = db.prepare("SELECT id, user_id, user_tag, is_guest, message, created_at FROM stream_messages WHERE id = ?")
       .get(result.lastInsertRowid);
     broadcastStream(socket.roomId, { type: "chat", message: saved });
     return;
@@ -1671,6 +1771,17 @@ const streamWebSocketServer = new WebSocketServer({ server: httpServer, path: "/
 streamWebSocketServer.on("connection", async (socket, request) => {
   socket.isAlive = true;
   socket.on("pong", () => { socket.isAlive = true; });
+  let trustedOrigin;
+  try {
+    trustedOrigin = new URL(PUBLIC_URL).origin;
+  } catch {
+    socket.close(4003, "Origem indisponível");
+    return;
+  }
+  if (request.headers.origin !== trustedOrigin) {
+    socket.close(4003, "Origem não autorizada");
+    return;
+  }
   const pendingMessages = [];
   let authorized = false;
   socket.on("message", (raw) => {
@@ -1699,15 +1810,26 @@ streamWebSocketServer.on("connection", async (socket, request) => {
       return;
     }
     const session = JSON.parse(stored.data);
-    if (!session.discordId || !client.isReady()) {
+    if (session.discordId) {
+      if (!client.isReady()) {
+        socket.close(4003, "Acesso indisponível");
+        return;
+      }
+      const guild = await client.guilds.fetch(GUILD_ID);
+      const member = await fetchVerifiedMember(guild, session.discordId);
+      socket.guildId = guild.id;
+      socket.userId = member.id;
+      socket.userTag = member.user.tag;
+      socket.isGuest = false;
+    } else if (session.guestId && session.guestTag && GUILD_ID) {
+      socket.guildId = GUILD_ID;
+      socket.userId = session.guestId;
+      socket.userTag = session.guestTag;
+      socket.isGuest = true;
+    } else {
       socket.close(4003, "Acesso indisponível");
       return;
     }
-    const guild = await client.guilds.fetch(GUILD_ID);
-    const member = await fetchVerifiedMember(guild, session.discordId);
-    socket.guildId = guild.id;
-    socket.userId = member.id;
-    socket.userTag = member.user.tag;
     if (socket.readyState !== WebSocket.OPEN) return;
     streamSockets.add(socket);
     authorized = true;

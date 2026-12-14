@@ -138,6 +138,7 @@ db.exec(`
     room_id TEXT NOT NULL REFERENCES stream_rooms(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL,
     user_tag TEXT NOT NULL,
+    is_guest INTEGER NOT NULL DEFAULT 0,
     role TEXT NOT NULL DEFAULT 'participant'
       CHECK(role IN ('owner', 'moderator', 'participant')),
     can_publish INTEGER NOT NULL DEFAULT 1,
@@ -150,6 +151,7 @@ db.exec(`
     room_id TEXT NOT NULL REFERENCES stream_rooms(id) ON DELETE CASCADE,
     user_id TEXT NOT NULL,
     user_tag TEXT NOT NULL,
+    is_guest INTEGER NOT NULL DEFAULT 0,
     message TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
@@ -165,6 +167,13 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+
+if (!db.pragma("table_info(stream_members)").some((column) => column.name === "is_guest")) {
+  db.exec("ALTER TABLE stream_members ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0");
+}
+if (!db.pragma("table_info(stream_messages)").some((column) => column.name === "is_guest")) {
+  db.exec("ALTER TABLE stream_messages ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0");
+}
 
 if (!db.pragma("table_info(role_permissions)").some((column) => column.name === "site_access")) {
   db.exec("ALTER TABLE role_permissions ADD COLUMN site_access INTEGER NOT NULL DEFAULT 1");
