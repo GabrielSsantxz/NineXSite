@@ -44,7 +44,7 @@ const navGroups = [
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
   { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"]] },
-  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "site.access"]] },
+  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", null]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "settings.manage"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
   { heading: "SISTEMA", links: [["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
@@ -1178,6 +1178,21 @@ function showCreateStreamModal() {
       body: { name: new FormData(form).get("name"), maxParticipants: Number(new FormData(form).get("limit")), private: new FormData(form).has("private") },
     });
     closeModal();
+    if (created.inviteUrl) {
+      const copyInvite = async () => {
+        try {
+          await navigator.clipboard.writeText(created.inviteUrl);
+          toast("Link de convite copiado.", "success");
+        } catch {
+          toast(created.inviteUrl, "success");
+        }
+      };
+      showModal(`
+        <div class="modal-head"><div><h2>Sala criada</h2><p>Compartilhe o link com participantes do servidor.</p></div></div>
+        <div class="stream-invite-link"><code>${escapeHtml(created.inviteUrl)}</code><button class="button primary" id="copy-stream-invite">${icon("link")}Copiar link</button></div>
+        <div class="modal-actions"><button class="button" data-close-modal>Fechar</button></div>`);
+      document.querySelector("#copy-stream-invite")?.addEventListener("click", copyInvite);
+    }
     await joinStreamRoom(created.room);
   });
 }
@@ -1383,7 +1398,7 @@ async function renderStreamAdmin() {
         ${data.rooms.map((room) => `
           <div class="stream-admin-room">
             <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants}</p></div>
-            ${room.status === "active" ? `<button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button>` : ""}
+            ${room.status === "active" ? `<div class="stream-admin-actions"><button class="button stream-admin-enter" data-room-id="${room.id}">${icon("arrow")}Entrar como admin</button><button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button></div>` : ""}
           </div>`).join("") || '<p class="subtle-copy">Nenhuma sala registrada.</p>'}
       </article>
       <article class="card stream-admin-events">
@@ -1404,6 +1419,14 @@ async function renderStreamAdmin() {
     });
     toast("Configurações de transmissão atualizadas.", "success");
   });
+  document.querySelectorAll(".stream-admin-enter").forEach((button) => button.addEventListener("click", async () => {
+    const joined = await api(`/api/streams/rooms/${button.dataset.roomId}/admin-join`, { method: "POST", body: {} });
+    state.activeStreamRoom = joined.room;
+    state.streamParticipants = joined.participants;
+    state.page = "streams";
+    location.hash = "streams";
+    await renderShell();
+  }));
   document.querySelectorAll(".stream-admin-end").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });
     renderStreamAdmin();
@@ -1532,8 +1555,20 @@ async function start() {
     state.guild = me.guild;
     state.csrf = me.csrf;
     state.permissions = me.permissions || [];
-    state.page = pageTitles[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard";
+    const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9]+)$/);
+    state.inviteCode = inviteMatch?.[1]?.toUpperCase() || null;
+    state.page = state.inviteCode ? "streams" : (pageTitles[location.hash.slice(1)] ? location.hash.slice(1) : "dashboard");
     renderShell();
+    if (state.inviteCode) {
+      api(`/api/streams/invites/${encodeURIComponent(state.inviteCode)}/join`, { method: "POST", body: { code: state.inviteCode } })
+        .then(async (joined) => {
+          state.activeStreamRoom = joined.room;
+          state.streamParticipants = joined.participants;
+          history.replaceState(null, "", "/#streams");
+          await renderStreams();
+        })
+        .catch((error) => toast(error.message, "error"));
+    }
     state.eventSource = new EventSource("/api/events");
     window.setInterval(() => refreshStatsPage(), STATS_REFRESH_INTERVAL);
     document.addEventListener("visibilitychange", () => {
