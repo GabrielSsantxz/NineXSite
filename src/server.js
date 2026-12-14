@@ -1430,7 +1430,10 @@ app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não e
 app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));
 app.use("/internal", (_req, res) => res.status(404).json({ error: "Rota interna não encontrada." }));
 app.use(express.static(path.join(__dirname, "..", "public"), { index: "index.html", maxAge: "1h" }));
-app.get("/invite/:code", (req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html")));
+app.get("/invite/:code", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "comunicacao.html")));
+app.get(["/comunicacao", "/comunicacao/*"], (_req, res) => {
+  res.sendFile(path.join(__dirname, "..", "public", "comunicacao.html"));
+});
 app.get("/{*path}", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "index.html")));
 app.use((error, _req, res, _next) => {
   if (res.headersSent) return;

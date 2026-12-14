@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#09090d">
+    <title>Comunicação - NineX</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/comunicacao.css?v=1">
+  </head>
+  <body>
+    <header class="public-header">
+      <a class="brand" href="/comunicacao" aria-label="NineX Comunicação">
+        <img src="/ninex-logo.png?v=3" alt="">
+        <span>Comunicação</span>
+      </a>
+      <nav aria-label="Navegação principal">
+        <a href="/comunicacao">Salas</a>
+        <a href="/" class="panel-link">Painel staff</a>
+      </nav>
+      <div class="header-user" id="header-user">
+        <button class="login-button" id="header-login">Entrar com Discord</button>
+      </div>
+    </header>
+
+    <main id="communication-app">
+      <section class="hero">
+        <div class="hero-status"><span class="status-dot"></span><span id="online-count">0 pessoas online</span></div>
+        <div class="hero-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64"><rect x="8" y="12" width="48" height="40" rx="14"/><path d="M24 28h.01M40 28h.01M23 38c5 5 13 5 18 0M8 28l-5-5m53 5 5-5"/></svg>
+        </div>
+        <h1>NineX Live</h1>
+        <p>Compartilhe sua tela, converse por voz e crie uma sala em segundos.</p>
+        <button class="discord-login" id="discord-login">
+          <span class="discord-icon">D</span>
+          Entrar com Discord
+        </button>
+      </section>
+
+      <section class="room-actions" id="room-actions">
+        <div class="action-tabs">
+          <button class="action-tab active" data-mode="create">Criar sala</button>
+          <button class="action-tab" data-mode="join">Entrar em uma sala</button>
+        </div>
+        <form class="room-form" id="create-room-form">
+          <label for="room-name">Nome da sala</label>
+          <div class="create-row">
+            <input id="room-name" name="name" minlength="2" maxlength="60" placeholder="Ex: Sala de estudos" required>
+            <button type="submit">Criar</button>
+          </div>
+          <label for="room-limit">Limite de participantes</label>
+          <input id="room-limit" name="limit" type="number" min="2" max="100" value="25">
+          <div class="privacy-options">
+            <button type="button" class="privacy-card active" data-private="false">
+              <strong>Pública</strong>
+              <span>Aparece na lista de salas</span>
+            </button>
+            <button type="button" class="privacy-card" data-private="true">
+              <strong>Privada</strong>
+              <span>Apenas com o link</span>
+            </button>
+          </div>
+        </form>
+        <form class="room-form hidden" id="join-room-form">
+          <label for="room-code">Código ou link da sala</label>
+          <div class="create-row">
+            <input id="room-code" name="code" placeholder="Cole o código ou link" required>
+            <button type="submit">Entrar</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="public-rooms">
+        <button class="public-rooms-button" id="toggle-public-rooms">
+          <span>Ver salas públicas</span>
+          <span class="chevron">⌄</span>
+        </button>
+        <div class="rooms-grid hidden" id="rooms-grid"></div>
+      </section>
+
+      <section class="room-stage hidden" id="room-stage">
+        <div class="stage-header">
+          <div>
+            <span class="stage-eyebrow">Sala ativa</span>
+            <h2 id="stage-name"></h2>
+          </div>
+          <button class="leave-button" id="leave-room">Sair</button>
+        </div>
+        <div class="stage-grid">
+          <div class="video-stage" id="video-stage">
+            <div class="waiting-stream" id="waiting-stream">
+              <span class="waiting-icon">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>
+              </span>
+              <p>Ninguém está transmitindo</p>
+            </div>
+            <video id="screen-video" autoplay playsinline></video>
+          </div>
+          <aside class="room-sidebar">
+            <div class="participants">
+              <h3>Participantes</h3>
+              <div id="participants-list"></div>
+            </div>
+            <div class="chat">
+              <h3>Chat</h3>
+              <div id="chat-messages" class="chat-messages"></div>
+              <form id="chat-form">
+                <input name="message" maxlength="1000" placeholder="Enviar mensagem" autocomplete="off">
+                <button type="submit" aria-label="Enviar">›</button>
+              </form>
+            </div>
+          </aside>
+        </div>
+        <div class="stream-controls">
+          <button id="toggle-mic" title="Microfone"><span>M</span><small>Microfone</small></button>
+          <button id="toggle-audio" title="Áudio"><span>A</span><small>Áudio</small></button>
+          <button class="share" id="share-screen" title="Compartilhar tela"><span>S</span><small>Transmitir</small></button>
+          <button class="end" id="end-room" title="Sair da sala"><span>X</span><small>Sair</small></button>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script src="/comunicacao.js?v=1" defer></script>
+  </body>
+</html>
