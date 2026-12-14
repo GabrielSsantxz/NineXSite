@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/comunicacao.css?v=1">
+    <link rel="stylesheet" href="/comunicacao.css?v=4">
   </head>
   <body>
     <header class="public-header">
@@ -83,8 +83,8 @@
       <section class="room-stage hidden" id="room-stage">
         <div class="stage-header room-header">
           <div class="room-header-left">
-            <button class="room-home" aria-label="Voltar">⌂</button>
-            <button class="room-mic-mini" id="header-mic" aria-label="Microfone">)))</button>
+            <button class="room-home" aria-label="Voltar"><svg viewBox="0 0 24 24"><path d="M3 11.5 12 4l9 7.5M5 10v10h14V10M9 20v-6h6v6"/></svg></button>
+            <button class="room-mic-mini" id="header-mic" aria-label="Microfone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
             <strong id="stage-name"></strong>
             <span class="room-code" id="stage-code"></span>
             <span class="room-private" id="stage-private">Privada</span>
@@ -94,7 +94,7 @@
             <button id="not-discord">No Discord</button>
             <button id="manage-room">Gerenciar sala</button>
             <button class="red-button" id="pro-room">Pro</button>
-            <button class="header-menu">⋮</button>
+            <button class="header-menu" aria-label="Mais opções"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
           </div>
         </div>
         <div class="room-notice">
@@ -129,15 +129,14 @@
               </div>
             </div>
             <div class="watch-count"><span id="watch-count">0</span> assistindo</div>
-            <div class="sponsored-card">
-              <div class="sponsored-art">N</div>
-              <div><span>PATROCINADO</span><strong>Hyze Cloud</strong></div>
-            </div>
           </div>
           <aside class="chat-panel">
             <div class="chat-header">
               <strong>Chat</strong>
-              <div><button aria-label="Buscar">⌕</button><button aria-label="Notificar">♧</button><button aria-label="Mensagens">♚</button></div>
+              <div>
+                <button aria-label="Buscar"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+                <button aria-label="Notificações"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button>
+              </div>
             </div>
             <div id="chat-messages" class="chat-messages">
               <div class="chat-empty">
@@ -148,21 +147,21 @@
             </div>
             <form id="chat-form" class="chat-input">
               <input name="message" maxlength="1000" placeholder="Mensagem..." autocomplete="off">
-              <button type="submit" aria-label="Enviar">➤</button>
+              <button type="submit" aria-label="Enviar"><svg viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg></button>
             </form>
           </aside>
         </div>
         <div class="stream-controls">
-          <button class="control-mic red" id="toggle-mic">M <small>Gravar</small></button>
-          <button class="control-small" id="toggle-audio">A <small>Áudio</small></button>
-          <button class="control-small" id="share-screen">S <small>Tela</small></button>
-          <button class="control-small" id="open-tools">T <small>Ferramentas</small></button>
-          <button class="control-end" id="end-room">Sair</button>
+          <button class="control-mic red" id="toggle-mic"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><small>Microfone</small></button>
+          <button class="control-small" id="toggle-audio"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4zM15 9a5 5 0 0 1 0 6"/></svg><small>Áudio</small></button>
+          <button class="control-small" id="share-screen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><small>Tela</small></button>
+          <button class="control-small" id="open-tools"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="3"/></svg><small>Ferramentas</small></button>
+          <button class="control-end" id="end-room"><svg viewBox="0 0 24 24"><path d="M8 5 4 9v6l4 4m8-14 4 4v6l-4 4M4 12h16"/></svg><small>Sair</small></button>
         </div>
       </section>
     </main>
 
     <div class="toast" id="toast" role="status"></div>
-    <script src="/comunicacao.js?v=1" defer></script>
+    <script src="/comunicacao.js?v=5" defer></script>
   </body>
 </html>

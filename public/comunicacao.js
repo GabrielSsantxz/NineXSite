@@ -185,15 +185,33 @@ function renderMessages(messages) {
 function renderParticipants(participants) {
   $("#people-count").textContent = String(participants.length);
   const holder = $("#participants-list");
+  const me = participants.find((participant) => participant.user_id === state.user?.id);
+  state.currentRole = me?.role || "participant";
   holder.innerHTML = participants.map((participant) => `
     <div class="participant">
       <span class="participant-avatar">${escapeHtml((participant.user_tag || "N").slice(0, 2).toUpperCase())}</span>
       <div>
-        <strong>${escapeHtml(participant.user_tag)}</strong>
-        <small>${participant.role === "owner" ? "Dono" : participant.role === "moderator" ? "Moderador" : "Participante"}</small>
+        <strong>${escapeHtml(participant.user_tag)} ${participant.role === "owner" ? '<span class="role-badge owner" title="Dono"><svg viewBox="0 0 24 24"><path d="m3 8 4 4 5-7 5 7 4-4-2 11H5Z"/></svg></span>' : participant.role === "moderator" ? '<span class="role-badge admin" title="Administrador"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg></span>' : ""}</strong>
+        <small>${participant.role === "owner" ? "Dono" : participant.role === "moderator" ? "Administrador" : "Participante"}</small>
       </div>
+      ${["owner", "moderator"].includes(state.currentRole) && participant.role !== "owner" && participant.role !== "moderator" && participant.user_id !== state.user?.id ? `<button class="kick-participant" data-kick="${escapeHtml(participant.user_id)}" title="Remover participante">×</button>` : ""}
     </div>
   `).join("");
+  holder.querySelectorAll("[data-kick]").forEach((button) => {
+    button.addEventListener("click", () => kickParticipant(button.dataset.kick));
+  });
+}
+
+async function kickParticipant(userId) {
+  try {
+    await api(`/api/streams/rooms/${state.room.id}/kick`, {
+      method: "POST",
+      body: JSON.stringify({ userId }),
+    });
+    toast("Participante removido.");
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
 function connectSocket() {
@@ -209,6 +227,10 @@ function connectSocket() {
   state.socket.addEventListener("message", async (event) => {
     const message = JSON.parse(event.data);
     if (message.type === "presence") renderParticipants(message.participants);
+    if (message.type === "kicked" && message.targetId === state.user?.id) {
+      toast("Você foi removido desta sala.");
+      leaveRoom();
+    }
     if (message.type === "chat") {
       const holder = $("#chat-messages");
       holder.insertAdjacentHTML("beforeend", `<article class="chat-message"><strong>${escapeHtml(message.message.user_tag)}</strong><p>${escapeHtml(message.message.message)}</p></article>`);
@@ -367,7 +389,21 @@ function setupEvents() {
     video.muted = !video.muted;
   });
   $("#leave-room").addEventListener("click", leaveRoom);
-  $("#end-room").addEventListener("click", leaveRoom);
+  $("#end-room").addEventListener("click", async () => {
+    if (["owner", "moderator"].includes(state.currentRole)) {
+      try {
+        await api(`/api/streams/rooms/${state.room.id}/end`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        location.reload();
+      } catch (error) {
+        toast(error.message);
+      }
+      return;
+    }
+    await leaveRoom();
+  });
   $("#chat-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.message;
@@ -388,6 +424,21 @@ async function init() {
   setupEvents();
   await loadUser();
   await loadRooms();
+  const roomQuery = new URLSearchParams(location.search).get("room");
+  if (roomQuery && state.user) {
+    try {
+      const joined = await api(`/api/streams/rooms/${encodeURIComponent(roomQuery)}/admin-join`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      state.room = joined.room;
+      state.participants = joined.participants;
+      showRoom();
+      return;
+    } catch (error) {
+      toast(error.message);
+    }
+  }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9]+)$/);
   if (inviteMatch && state.user) {
     try {

@@ -260,6 +260,7 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .room-code { color: #c7cad4; }
 .room-private { border-radius: 4px; padding: 4px 6px; color: #ffb1b8; background: #f35d691c; }
 .room-header-actions .red-button { color: #ffb4ba; }
+.room-header .header-menu svg { width: 14px; height: 14px; fill: currentColor; }
 .room-notice {
   height: 32px;
   display: flex;
@@ -312,6 +313,12 @@ body:has(.room-stage:not(.hidden)) #communication-app {
   background: #e14d59;
 }
 .people-panel .participant div { display: grid; }
+.role-badge { display: inline-grid; width: 13px; height: 13px; margin-left: 3px; place-items: center; vertical-align: middle; }
+.role-badge svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.role-badge.owner { color: #f2c86f; }
+.role-badge.owner svg { fill: #f2c86f22; }
+.role-badge.admin { color: #8fb7ff; }
+.kick-participant { margin-left: auto; width: 24px; height: 24px; border: 1px solid #e15a6633; border-radius: 6px; color: #f3a2aa; background: #e15a6612; cursor: pointer; }
 .people-panel .participant small { color: #858c9d; font-size: 8px; }
 .room-main {
   position: relative;
@@ -424,6 +431,7 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .chat-input { display: grid; grid-template-columns: 1fr 32px; gap: 6px; align-items: center; padding: 10px 8px; border-top: 1px solid #ffffff0d; }
 .chat-input input { min-width: 0; height: 34px; border: 1px solid #ffffff0d; border-radius: 7px; padding: 0 9px; color: #e4e6ec; background: #171922; font-size: 9px; }
 .chat-input button { height: 34px; border: 0; color: #9ca2b1; background: transparent; cursor: pointer; }
+.chat-input button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .room-stage .stream-controls {
   height: 72px;
   display: flex;
@@ -447,6 +455,7 @@ body:has(.room-stage:not(.hidden)) #communication-app {
   font-size: 9px;
 }
 .room-stage .stream-controls button small { font-size: 7px; }
+.room-stage .stream-controls button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .room-stage .stream-controls .control-mic { color: #fff; background: #df4d58; }
 .room-stage .stream-controls .control-end { width: 58px; color: #ffb2b8; border-color: #e1576230; background: #4a1d22; }
 @media (max-width: 980px) {

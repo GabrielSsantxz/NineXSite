@@ -1397,6 +1397,10 @@ async function renderStreamAdmin() {
       <article class="card stream-admin-list">
         <span class="eyebrow">Salas</span>
         <h2 class="section-title">${data.rooms.length} sala(s)</h2>
+        <form id="stream-admin-name-join" class="stream-admin-name-join">
+          <input class="input" name="name" placeholder="Nome da sala" autocomplete="off" required>
+          <button class="button primary" type="submit">${icon("arrow")}Entrar pelo nome</button>
+        </form>
         ${data.rooms.map((room) => `
           <div class="stream-admin-room">
             <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants}</p></div>
@@ -1421,13 +1425,20 @@ async function renderStreamAdmin() {
     });
     toast("Configurações de transmissão atualizadas.", "success");
   });
+  document.querySelector("#stream-admin-name-join")?.addEventListener("submit", async (event) => {
+    event.preventEvent?.();
+    event.preventDefault();
+    const name = new FormData(event.currentTarget).get("name");
+    try {
+      const joined = await api("/api/streams/admin-join", { method: "POST", body: { name } });
+      location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
   document.querySelectorAll(".stream-admin-enter").forEach((button) => button.addEventListener("click", async () => {
     const joined = await api(`/api/streams/rooms/${button.dataset.roomId}/admin-join`, { method: "POST", body: {} });
-    state.activeStreamRoom = joined.room;
-    state.streamParticipants = joined.participants;
-    state.page = "streams";
-    location.hash = "streams";
-    await renderShell();
+    location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
   }));
   document.querySelectorAll(".stream-admin-end").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });

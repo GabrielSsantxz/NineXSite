@@ -1295,7 +1295,18 @@ app.post("/api/streams/rooms/:id/leave", mutating, authenticateGuildMember(), (r
   res.json({ ok: true });
 });
 
-app.post("/api/streams/rooms/:id/admin-join", mutating, authenticateStaff("settings.manage"), (req, res) => {
+app.post("/api/streams/admin-join", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const name = typeof req.body.name === "string" ? req.body.name.trim().slice(0, 60) : "";
+  if (!name) return res.status(400).json({ error: "Informe o nome da sala." });
+  const room = db.prepare(
+    "SELECT * FROM stream_rooms WHERE guild_id = ? AND status = 'active' AND name = ? COLLATE NOCASE",
+  ).get(req.staff.guild.id, name);
+  if (!room) return res.status(404).json({ error: "Nenhuma sala ativa encontrada com esse nome." });
+  req.params.id = room.id;
+  return joinAdminStreamRoom(req, res);
+});
+
+function joinAdminStreamRoom(req, res) {
   const room = db.prepare(
     "SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ? AND status = 'active'",
   ).get(req.params.id, req.staff.guild.id);
@@ -1312,30 +1323,37 @@ app.post("/api/streams/rooms/:id/admin-join", mutating, authenticateStaff("setti
     actorTag: req.staff.user.tag, action: "admin_joined_room",
   });
   events.emit("update", { type: "streams" });
-  res.json({ room, participants: roomParticipants(db, room.id) });
+  return res.json({ room, participants: roomParticipants(db, room.id) });
+}
+
+app.post("/api/streams/rooms/:id/admin-join", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  return joinAdminStreamRoom(req, res);
 });
 
-app.post("/api/streams/rooms/:id/end", mutating, authenticateStaff(), (req, res) => {
-  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+app.post("/api/streams/rooms/:id/end", mutating, authenticateGuildMember(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
-  const member = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.staff.user.id);
-  if (!["owner", "moderator"].includes(member?.role) && !req.staff.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode encerrar esta sala." });
+  const member = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.streamUser.user.id);
+  if (!["owner", "moderator"].includes(member?.role) && !req.streamUser.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode encerrar esta sala." });
   db.prepare("UPDATE stream_rooms SET status = 'closed', closed_at = datetime('now') WHERE id = ?").run(room.id);
   db.prepare("UPDATE stream_members SET left_at = COALESCE(left_at, datetime('now')) WHERE room_id = ?").run(room.id);
-  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, action: "room_closed" });
+  recordStreamEvent(db, { guildId: req.streamUser.guild.id, roomId: room.id, actorId: req.streamUser.user.id, actorTag: req.streamUser.user.tag, action: "room_closed" });
   events.emit("update", { type: "streams" });
   res.json({ ok: true });
 });
 
-app.post("/api/streams/rooms/:id/kick", mutating, authenticateStaff(), (req, res) => {
-  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.staff.guild.id);
+app.post("/api/streams/rooms/:id/kick", mutating, authenticateGuildMember(), (req, res) => {
+  const room = db.prepare("SELECT * FROM stream_rooms WHERE id = ? AND guild_id = ?").get(req.params.id, req.streamUser.guild.id);
   if (!room) return res.status(404).json({ error: "Sala não encontrada." });
-  const actor = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.staff.user.id);
-  if (!["owner", "moderator"].includes(actor?.role) && !req.staff.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
+  const actor = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, req.streamUser.user.id);
+  if (!["owner", "moderator"].includes(actor?.role) && !req.streamUser.access.can("settings.manage")) return res.status(403).json({ error: "Você não pode remover participantes." });
   const targetId = typeof req.body.userId === "string" ? req.body.userId.trim() : "";
-  if (!targetId || targetId === req.staff.user.id) return res.status(400).json({ error: "Informe um participante válido." });
+  if (!targetId || targetId === req.streamUser.user.id) return res.status(400).json({ error: "Informe um participante válido." });
+  const target = db.prepare("SELECT role FROM stream_members WHERE room_id = ? AND user_id = ? AND left_at IS NULL").get(room.id, targetId);
+  if (target?.role === "owner") return res.status(403).json({ error: "Não é possível remover o proprietário." });
   db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE room_id = ? AND user_id = ?").run(room.id, targetId);
-  recordStreamEvent(db, { guildId: req.staff.guild.id, roomId: room.id, actorId: req.staff.user.id, actorTag: req.staff.user.tag, targetId, action: "participant_removed" });
+  broadcastStream(room.id, { type: "kicked", targetId });
+  recordStreamEvent(db, { guildId: req.streamUser.guild.id, roomId: room.id, actorId: req.streamUser.user.id, actorTag: req.streamUser.user.tag, targetId, action: "participant_removed" });
   events.emit("update", { type: "streams" });
   res.json({ ok: true });
 });
