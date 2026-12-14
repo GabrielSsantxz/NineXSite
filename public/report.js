@@ -49,10 +49,59 @@ function formatBytes(bytes) {
 
 function statusLabel(status) {
   return ({
-    waiting_staff: "Aguardando equipe",
-    waiting_member: "Resposta da equipe",
+    waiting_staff: "Em andamento",
+    waiting_member: "Em andamento",
     closed: "Encerrado",
   })[status] || "Em atendimento";
+}
+
+function messageInitials(value) {
+  return String(value || "?").trim().split(/\s+/).slice(0, 2)
+    .map((part) => part[0] || "").join("").toUpperCase() || "?";
+}
+
+function bindEnterToSend(textarea, form) {
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (!form.querySelector("[type=submit]")?.disabled) form.requestSubmit();
+  });
+}
+
+function bindFilePicker(button, input, onFiles) {
+  button.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    onFiles(Array.from(input.files || []));
+    input.value = "";
+  });
+  button.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    button.classList.add("dragover");
+  });
+  button.addEventListener("dragleave", () => button.classList.remove("dragover"));
+  button.addEventListener("drop", (event) => {
+    event.preventDefault();
+    button.classList.remove("dragover");
+    onFiles(Array.from(event.dataTransfer?.files || []));
+  });
+}
+
+function appendReportFiles(files, notice) {
+  const nextFiles = [...selectedFiles, ...files];
+  const total = nextFiles.reduce((sum, file) => sum + file.size, 0);
+  const invalidType = nextFiles.find((file) => !ALLOWED_TYPES.has(file.type));
+  const invalidSize = nextFiles.find((file) => file.size > MAX_FILE_SIZE);
+  if (nextFiles.length > MAX_FILES || total > MAX_TOTAL_SIZE || invalidType || invalidSize) {
+    notice.textContent = invalidType
+      ? `O formato de "${invalidType.name}" não é aceito.`
+      : invalidSize ? `Cada arquivo deve ter no máximo 25 MB: "${invalidSize.name}".`
+        : "Selecione até 5 arquivos, totalizando no máximo 50 MB.";
+    notice.hidden = false;
+    return false;
+  }
+  selectedFiles = nextFiles;
+  notice.hidden = true;
+  return true;
 }
 
 function setMainError(error) {
@@ -65,7 +114,7 @@ function renderReportList() {
   if (!list) return;
   list.innerHTML = reports.length ? reports.map((report) => `
     <button class="report-ticket-item ${Number(report.id) === Number(selectedReportId) ? "active" : ""}" type="button" data-report-open="${report.id}">
-      <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "closed" ? "" : report.conversation_status === "waiting_staff" ? "amber" : "purple"}">${statusLabel(report.conversation_status)}</span></span>
+      <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "closed" ? "" : "green"}">${statusLabel(report.conversation_status)}</span></span>
       <span class="report-ticket-target">Sobre ${escapeHtml(report.target_tag || "membro")}</span>
       <span class="report-ticket-preview">${escapeHtml(report.last_message || "Sem mensagens")}</span>
       <time>${formatDate(report.updated_at)}</time>
@@ -112,12 +161,15 @@ function showNewReportForm() {
   const main = document.querySelector("#report-main");
   main.innerHTML = `<form id="report-form" class="card content-card appeal-submit report-create-form">
     <div class="report-form-heading"><span class="report-form-icon">+</span><div><h2>Novo atendimento</h2><p>Descreva a situação e informe o membro relacionado.</p></div></div>
-    <div class="field report-member-field"><label for="report-member-search">Membro denunciado</label>
-      <div class="report-member-picker"><input class="input" id="report-member-search" type="search" autocomplete="off" placeholder="Pesquise por nome ou ID do Discord" required><input type="hidden" name="targetId" id="report-target-id"><div id="report-member-results" class="report-member-results" hidden></div></div>
+    <div class="field report-member-field"><label for="report-member-search">Membro que você quer denunciar</label>
+      <div class="report-member-picker"><input class="input" id="report-member-search" type="search" autocomplete="off" aria-describedby="report-member-hint" placeholder="Pesquise por nome, @usuário ou ID do Discord" required><input type="hidden" name="targetId" id="report-target-id"><div id="report-member-results" class="report-member-results" role="listbox" aria-label="Membros do servidor" hidden></div></div>
+      <small id="report-member-hint" class="report-member-hint">Digite pelo menos 2 caracteres e escolha o perfil correto entre os membros atuais do servidor.</small>
       <div id="report-member-selected" class="report-member-selected" hidden></div>
     </div>
-    <label class="field" for="report-description"><span>Descrição</span><textarea class="textarea" id="report-description" name="description" minlength="20" maxlength="2000" required placeholder="Conte o que aconteceu, quando ocorreu e qualquer contexto útil para a equipe."></textarea></label>
-    <div class="field"><label for="report-files">Imagens ou vídeos</label><input class="input report-file-input" id="report-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple><small>Até 5 arquivos · 25 MB por arquivo · 50 MB por mensagem.</small><div id="report-file-list" class="report-file-list"></div></div>
+    <label class="field" for="report-description"><span>Descrição</span><textarea class="textarea" id="report-description" name="description" minlength="20" maxlength="2000" required placeholder="Conte o que aconteceu, quando ocorreu e qualquer contexto útil para a equipe."></textarea><small class="report-file-hint">Enter envia · Shift+Enter cria um parágrafo</small></label>
+    <div class="field"><span class="report-field-label">Anexos (opcional)</span><button type="button" class="report-file-picker" id="report-files-trigger" aria-describedby="report-files-help">
+      <span class="report-file-picker-icon" aria-hidden="true">+</span><span class="report-file-picker-copy"><strong>Adicionar imagens ou vídeos</strong><small>Arraste os arquivos aqui ou clique para procurar</small></span><span class="report-file-picker-action">Selecionar</span>
+    </button><input id="report-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><small id="report-files-help" class="report-file-hint">Até 5 arquivos · 25 MB por arquivo · 50 MB no total.</small><div id="report-file-list" class="report-file-list"></div></div>
     <p id="report-form-error" class="appeal-error" hidden></p>
     <button class="button primary report-submit-button" type="submit">Criar atendimento</button>
     <p class="subtle-copy">O envio não garante uma punição. A equipe analisará o relato conforme as regras do servidor.</p>
@@ -170,27 +222,15 @@ function showNewReportForm() {
   });
 
   const fileInput = document.querySelector("#report-files");
-  fileInput.addEventListener("change", () => {
-    const nextFiles = [...selectedFiles, ...Array.from(fileInput.files || [])];
-    const total = nextFiles.reduce((sum, file) => sum + file.size, 0);
-    const invalidType = nextFiles.find((file) => !ALLOWED_TYPES.has(file.type));
-    const invalidSize = nextFiles.find((file) => file.size > MAX_FILE_SIZE);
+  bindFilePicker(document.querySelector("#report-files-trigger"), fileInput, (files) => {
     const notice = document.querySelector("#report-form-error");
-    if (nextFiles.length > MAX_FILES || total > MAX_TOTAL_SIZE || invalidType || invalidSize) {
-      notice.textContent = invalidType
-        ? `O formato de "${invalidType.name}" não é aceito.`
-        : invalidSize ? `Cada arquivo deve ter no máximo 25 MB: "${invalidSize.name}".`
-          : "Selecione até 5 arquivos, totalizando no máximo 50 MB.";
-      notice.hidden = false;
-      fileInput.value = "";
-      return;
+    if (appendReportFiles(files, notice)) {
+      renderSelectedFiles();
+      document.querySelector("#report-description").focus();
     }
-    notice.hidden = true;
-    selectedFiles = nextFiles;
-    fileInput.value = "";
-    renderSelectedFiles();
   });
 
+  bindEnterToSend(document.querySelector("#report-description"), form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const notice = document.querySelector("#report-form-error");
@@ -246,11 +286,15 @@ function attachmentMarkup(reportId, attachments) {
 
 function messageMarkup(reportId, message, currentAuthorType) {
   const ownMessage = message.author_type === currentAuthorType;
-  return `<article class="report-message ${ownMessage ? "own" : ""}">
-    <header><strong>${escapeHtml(message.author_tag)}</strong><time>${formatDate(message.created_at)}</time></header>
-    ${message.body ? `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>` : ""}
-    ${message.attachments.length ? `<div class="report-attachment-grid">${attachmentMarkup(reportId, message.attachments)}</div>` : ""}
-  </article>`;
+  const sender = message.author_type === "staff" ? "Equipe NineX" : message.author_tag;
+  return `<div class="report-chat-row ${ownMessage ? "own" : ""}">
+    <span class="report-chat-avatar ${message.author_type}">${message.author_type === "staff" ? "NX" : messageInitials(sender)}</span>
+    <article class="report-message">
+      <header><strong>${escapeHtml(sender)}<span>${message.author_type === "staff" ? "Equipe" : "Membro"}</span></strong><time>${formatDate(message.created_at)}</time></header>
+      ${message.body ? `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>` : ""}
+      ${message.attachments.length ? `<div class="report-attachment-grid">${attachmentMarkup(reportId, message.attachments)}</div>` : ""}
+    </article>
+  </div>`;
 }
 
 async function showThread(reportId, response = null) {
@@ -264,30 +308,39 @@ async function showThread(reportId, response = null) {
   if (!main) return;
   const closed = report.conversation_status === "closed";
   main.innerHTML = `<section class="card report-thread-card">
-    <header class="report-thread-header"><div><span class="eyebrow">ATENDIMENTO #${report.id}</span><h2>Sobre ${escapeHtml(report.target_tag || "membro")}</h2><p>Criado em ${formatDate(report.created_at)}</p></div><span class="badge ${closed ? "" : report.conversation_status === "waiting_staff" ? "amber" : "purple"}">${statusLabel(report.conversation_status)}</span></header>
+    <header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar staff">NX</span><div><span class="eyebrow">NINEX · EQUIPE DE SUPORTE</span><h2>Denúncia #${report.id}</h2><p>Sobre ${escapeHtml(report.target_tag || "membro")} · Criada ${formatDate(report.created_at)}</p></div></div><span class="badge ${closed ? "" : "green"}">${statusLabel(report.conversation_status)}</span></header>
     ${report.evidence_url ? `<a class="report-evidence-link" href="${escapeHtml(report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência externa</a>` : ""}
     <div id="report-conversation" class="report-conversation">${data.messages.map((message) => messageMarkup(report.id, message, "reporter")).join("")}</div>
-    ${closed ? `<div class="report-closed-note">Este atendimento foi encerrado pela equipe. Se precisar de ajuda novamente, abra um novo atendimento.</div>` : `<form id="report-reply-form" class="report-reply-form"><label class="field" for="report-reply">Sua mensagem</label><textarea class="textarea" id="report-reply" name="message" maxlength="4000" placeholder="Escreva uma resposta para a equipe..."></textarea><div class="report-reply-controls"><label class="button report-attach-button" for="report-reply-files">Anexar arquivos</label><input id="report-reply-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Até 5 arquivos · 50 MB no total</span><button class="button primary" type="submit">Enviar mensagem</button></div><div id="report-reply-file-list" class="report-file-list"></div><p id="report-reply-error" class="appeal-error" hidden></p></form>`}
+    ${closed ? `<div class="report-closed-note">Este atendimento foi encerrado. Se precisar de mais ajuda, abra uma nova conversa.</div>` : `<form id="report-reply-form" class="report-reply-form"><textarea class="textarea" id="report-reply" name="message" maxlength="4000" aria-label="Mensagem para a equipe" placeholder="Escreva sua mensagem..."></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="report-reply-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="report-reply-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="report-reply-file-list" class="report-file-list"></div><p id="report-reply-error" class="appeal-error" hidden></p></form>`}
   </section>`;
   const conversation = document.querySelector("#report-conversation");
   conversation.scrollTop = conversation.scrollHeight;
   const form = document.querySelector("#report-reply-form");
   if (!form) return;
+  bindEnterToSend(document.querySelector("#report-reply"), form);
   const input = document.querySelector("#report-reply-files");
-  input.addEventListener("change", () => {
-    const nextFiles = [...selectedFiles, ...Array.from(input.files || [])];
-    const total = nextFiles.reduce((sum, file) => sum + file.size, 0);
-    const invalid = nextFiles.find((file) => !ALLOWED_TYPES.has(file.type) || file.size > MAX_FILE_SIZE);
+  bindFilePicker(document.querySelector("#report-reply-files-trigger"), input, (files) => {
     const notice = document.querySelector("#report-reply-error");
-    if (nextFiles.length > MAX_FILES || total > MAX_TOTAL_SIZE || invalid) {
-      notice.textContent = invalid ? `Arquivo inválido ou acima de 25 MB: "${invalid.name}".` : "Selecione até 5 arquivos, totalizando no máximo 50 MB.";
-      notice.hidden = false;
-    } else {
-      selectedFiles = nextFiles;
-      notice.hidden = true;
+    if (appendReportFiles(files, notice)) {
+      renderReplyFiles();
+      document.querySelector("#report-reply").focus();
     }
-    input.value = "";
-    renderReplyFiles();
+  });
+  form.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    form.classList.add("dragover");
+  });
+  form.addEventListener("dragleave", (event) => {
+    if (!form.contains(event.relatedTarget)) form.classList.remove("dragover");
+  });
+  form.addEventListener("drop", (event) => {
+    event.preventDefault();
+    form.classList.remove("dragover");
+    const notice = document.querySelector("#report-reply-error");
+    if (appendReportFiles(Array.from(event.dataTransfer?.files || []), notice)) {
+      renderReplyFiles();
+      document.querySelector("#report-reply").focus();
+    }
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

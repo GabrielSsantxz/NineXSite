@@ -57,6 +57,25 @@ test("migra relatos antigos para conversas e preserva respostas já registradas"
   ]);
 });
 
+test("mantém na mesma fila os atendimentos abertos após uma resposta", () => {
+  db.prepare("UPDATE member_reports SET conversation_status = 'waiting_member' WHERE id = 1").run();
+  const active = db.prepare(`
+    SELECT id FROM member_reports
+    WHERE guild_id = ? AND ((? = 'active' AND conversation_status != 'closed')
+      OR (? = 'closed' AND conversation_status = 'closed'))
+    ORDER BY id
+  `).all("guild", "active", "active");
+  const closed = db.prepare(`
+    SELECT id FROM member_reports
+    WHERE guild_id = ? AND ((? = 'active' AND conversation_status != 'closed')
+      OR (? = 'closed' AND conversation_status = 'closed'))
+    ORDER BY id
+  `).all("guild", "closed", "closed");
+
+  assert.deepEqual(active, [{ id: 1 }]);
+  assert.deepEqual(closed, [{ id: 2 }]);
+});
+
 test.after(() => {
   db.close();
   fs.rmSync(tempDir, { recursive: true, force: true });

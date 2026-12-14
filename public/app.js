@@ -1,5 +1,10 @@
 const app = document.querySelector("#app");
 const STATS_REFRESH_INTERVAL = 30_000;
+const REPORT_UPLOAD_LIMITS = { files: 5, fileSize: 25 * 1024 * 1024, totalSize: 50 * 1024 * 1024 };
+const REPORT_UPLOAD_TYPES = new Set([
+  "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
+  "video/mp4", "video/quicktime", "video/webm",
+]);
 app.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target.closest("[data-go]") : null;
   if (!target) return;
@@ -114,6 +119,9 @@ const state = {
   selectedProfile: null,
   selectedRole: null,
   ticketStatus: "open",
+  reportAttachments: [],
+  reportDraft: "",
+  reportDraftId: null,
   logs: [],
   eventSource: null,
   searchTimer: null,
@@ -815,54 +823,131 @@ async function renderAppeals() {
   }));
 }
 
+function renderReportAttachments() {
+  const holder = document.querySelector("#staff-report-file-list");
+  if (!holder) return;
+  holder.innerHTML = state.reportAttachments.map((file, index) => `
+    <div class="report-file-row">
+      <span class="report-file-type">${file.type.startsWith("video/") ? "VID" : "IMG"}</span>
+      <span class="report-file-name">${escapeHtml(file.name)}<small>${(file.size / (1024 * 1024)).toFixed(1)} MB</small></span>
+      <button type="button" class="icon-button" data-remove-report-file="${index}" aria-label="Remover ${escapeHtml(file.name)}">×</button>
+    </div>`).join("");
+  holder.querySelectorAll("[data-remove-report-file]").forEach((button) => button.addEventListener("click", () => {
+    state.reportAttachments.splice(Number(button.dataset.removeReportFile), 1);
+    renderReportAttachments();
+  }));
+}
+
+function addReportAttachments(files) {
+  const nextFiles = [...state.reportAttachments, ...files];
+  const invalidType = nextFiles.find((file) => !REPORT_UPLOAD_TYPES.has(file.type));
+  const invalidSize = nextFiles.find((file) => file.size > REPORT_UPLOAD_LIMITS.fileSize);
+  const totalSize = nextFiles.reduce((total, file) => total + file.size, 0);
+  if (nextFiles.length > REPORT_UPLOAD_LIMITS.files || totalSize > REPORT_UPLOAD_LIMITS.totalSize
+    || invalidType || invalidSize) {
+    const message = invalidType
+      ? `Formato não aceito: ${invalidType.name}`
+      : invalidSize ? `Cada arquivo pode ter até 25 MB: ${invalidSize.name}`
+        : "Anexe até 5 arquivos e 50 MB por mensagem.";
+    toast(message, "error");
+    return false;
+  }
+  state.reportAttachments = nextFiles;
+  renderReportAttachments();
+  return true;
+}
+
+function bindReportComposer(form) {
+  const textarea = form.querySelector("textarea[name=message]");
+  const input = form.querySelector("#staff-report-files");
+  const picker = form.querySelector("#staff-report-files-trigger");
+  textarea.value = state.reportDraftId === state.reportId ? state.reportDraft : "";
+  textarea.addEventListener("input", () => {
+    state.reportDraft = textarea.value;
+    state.reportDraftId = state.reportId;
+  });
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    if (!form.querySelector("[type=submit]")?.disabled) form.requestSubmit();
+  });
+  picker.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => {
+    addReportAttachments(Array.from(input.files || []));
+    input.value = "";
+    textarea.focus();
+  });
+  form.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    form.classList.add("dragover");
+  });
+  form.addEventListener("dragleave", (event) => {
+    if (!form.contains(event.relatedTarget)) form.classList.remove("dragover");
+  });
+  form.addEventListener("drop", (event) => {
+    event.preventDefault();
+    form.classList.remove("dragover");
+    addReportAttachments(Array.from(event.dataTransfer?.files || []));
+    textarea.focus();
+  });
+}
+
 async function renderReports() {
-  const status = state.reportStatus || "waiting_staff";
+  const status = state.reportStatus === "closed" ? "closed" : "active";
   const { reports } = await api(`/api/report-tickets?status=${status}`);
   const statuses = [
-    ["waiting_staff", "Aguardando equipe"],
-    ["waiting_member", "Aguardando autor"],
+    ["active", "Abertos"],
     ["closed", "Encerrados"],
   ];
   state.reportId = state.reportId && reports.some((report) => Number(report.id) === Number(state.reportId))
     ? Number(state.reportId) : reports.length ? Number(reports[0].id) : null;
   const detail = state.reportId ? await api(`/api/report-tickets/${state.reportId}`) : null;
   const ticketList = reports.map((report) => `<button type="button" class="report-ticket-item ${Number(report.id) === state.reportId ? "active" : ""}" data-report-open="${report.id}">
-    <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "waiting_staff" ? "amber" : "purple"}">${report.conversation_status === "waiting_staff" ? "Aguardando equipe" : "Aguardando autor"}</span></span>
+    <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "closed" ? "" : "green"}">${report.conversation_status === "closed" ? "Encerrado" : "Em andamento"}</span></span>
     <span class="report-ticket-target">Sobre ${escapeHtml(report.target_tag || "membro")}</span>
     <span class="report-ticket-preview">${escapeHtml(report.reporter_tag)} · ${escapeHtml(report.last_message || "Sem mensagens")}</span>
     <time>${formatDate(report.updated_at)}</time>
   </button>`).join("");
-  const thread = detail ? detail.messages.map((message) => `<article class="report-message ${message.author_type === "staff" ? "own" : ""}">
-    <header><strong>${escapeHtml(message.author_tag)}${message.author_type === "staff" ? " · Staff" : " · Membro"}</strong><time>${formatDate(message.created_at)}</time></header>
-    ${message.body ? `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>` : ""}
-    ${message.attachments.length ? `<div class="report-attachment-grid">${message.attachments.map((attachment) => {
-      const url = `/api/reports/${detail.report.id}/attachments/${attachment.id}`;
-      const name = escapeHtml(attachment.original_name);
-      return attachment.content_type.startsWith("image/")
-        ? `<a class="report-attachment report-attachment-image" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${name}" loading="lazy"><span>${name}</span></a>`
-        : `<div class="report-attachment report-attachment-video"><video src="${url}" controls preload="metadata"></video><span>${name}</span></div>`;
-    }).join("")}</div>` : ""}
-  </article>`).join("") : "";
+  const thread = detail ? detail.messages.map((message) => `<div class="report-chat-row ${message.author_type === "staff" ? "own" : ""}">
+    <span class="report-chat-avatar ${message.author_type}">${initials(message.author_tag)}</span>
+    <article class="report-message">
+      <header><strong>${escapeHtml(message.author_tag)}<span>${message.author_type === "staff" ? "Equipe" : "Membro"}</span></strong><time>${formatDate(message.created_at)}</time></header>
+      ${message.body ? `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>` : ""}
+      ${message.attachments.length ? `<div class="report-attachment-grid">${message.attachments.map((attachment) => {
+        const url = `/api/reports/${detail.report.id}/attachments/${attachment.id}`;
+        const name = escapeHtml(attachment.original_name);
+        return attachment.content_type.startsWith("image/")
+          ? `<a class="report-attachment report-attachment-image" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${name}" loading="lazy"><span>${name}</span></a>`
+          : `<div class="report-attachment report-attachment-video"><video src="${url}" controls preload="metadata"></video><span>${name}</span></div>`;
+      }).join("")}</div>` : ""}
+    </article>
+  </div>`).join("") : "";
   const isClosed = detail?.report.conversation_status === "closed";
   document.querySelector("#page-content").innerHTML = `${pageHeading("reports")}
-    <div class="toolbar appeal-tabs report-status-tabs">${statuses.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-report-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${reports.length} atendimentos</span></div>
+    <div class="toolbar appeal-tabs report-status-tabs"><div class="report-queue-label"><strong>Caixa de entrada</strong><span>As conversas abertas permanecem nesta lista até serem encerradas.</span></div><div class="report-queue-filters">${statuses.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-report-status="${key}">${label}</button>`).join("")}</div><span class="subtle-copy">${reports.length} atendimentos</span></div>
     <div class="report-inbox-layout">
       <aside class="card report-inbox-list">${ticketList || emptyState("Fila vazia", "Não há atendimentos nesta categoria.", "file")}</aside>
       <section class="card report-staff-thread">
-        ${detail ? `<header class="report-thread-header"><div><span class="eyebrow">ATENDIMENTO #${detail.report.id}</span><h2>Sobre ${escapeHtml(detail.report.target_tag || "membro")}</h2><p>${escapeHtml(detail.report.reporter_tag)} · ${escapeHtml(detail.report.reporter_id)}</p></div><div class="report-staff-thread-actions"><span class="badge ${isClosed ? "" : "green"}">${isClosed ? "Encerrado" : detail.report.conversation_status === "waiting_staff" ? "Aguardando equipe" : "Aguardando autor"}</span>${isClosed ? `<button class="button small" data-report-action="reopen">Reabrir</button>` : `<button class="button small danger" data-report-action="close">Encerrar</button>`}</div></header>
+        ${detail ? `<header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar reporter">${initials(detail.report.reporter_tag)}</span><div><span class="eyebrow">ATENDIMENTO #${detail.report.id}</span><h2>Sobre ${escapeHtml(detail.report.target_tag || "membro")}</h2><p>${escapeHtml(detail.report.reporter_tag)} · ${escapeHtml(detail.report.reporter_id)}</p></div></div><div class="report-staff-thread-actions"><span class="badge ${isClosed ? "" : "green"}">${isClosed ? "Encerrado" : "Em andamento"}</span>${isClosed ? `<button class="button small" data-report-action="reopen">Reabrir</button>` : `<button class="button small danger" data-report-action="close">Encerrar</button>`}</div></header>
           ${detail.report.evidence_url ? `<a class="report-evidence-link" href="${escapeHtml(detail.report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência externa</a>` : ""}
           <div id="report-staff-conversation" class="report-conversation">${thread || emptyState("Conversa vazia", "As mensagens aparecerão aqui.", "file")}</div>
-          ${isClosed ? `<div class="report-closed-note">Atendimento encerrado. Reabra para continuar respondendo.</div>` : `<form id="report-staff-reply" class="report-reply-form"><label class="field" for="staff-report-message">Responder ao autor</label><textarea class="textarea" id="staff-report-message" name="message" maxlength="4000" placeholder="Escreva sua resposta..."></textarea><div class="report-reply-controls"><label class="button report-attach-button" for="staff-report-files">Anexar arquivos</label><input id="staff-report-files" name="attachments" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Até 5 arquivos · 50 MB no total</span><button class="button primary" type="submit">Enviar resposta</button></div></form>`}`
+          ${isClosed ? `<div class="report-closed-note">Atendimento encerrado. Reabra para continuar respondendo.</div>` : `<form id="report-staff-reply" class="report-reply-form"><textarea class="textarea" id="staff-report-message" name="message" maxlength="4000" placeholder="Escreva uma mensagem para o membro..." aria-label="Mensagem para o membro"></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="staff-report-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="staff-report-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="staff-report-file-list" class="report-file-list"></div></form>`}`
           : emptyState("Selecione um atendimento", "Abra uma denúncia na lista para ler e responder à conversa.", "file")}
       </section>
     </div>`;
   document.querySelectorAll("[data-report-status]").forEach((button) => button.addEventListener("click", () => {
     state.reportStatus = button.dataset.reportStatus;
     state.reportId = null;
+    state.reportAttachments = [];
+    state.reportDraft = "";
+    state.reportDraftId = null;
     renderReports();
   }));
   document.querySelectorAll("[data-report-open]").forEach((button) => button.addEventListener("click", () => {
     state.reportId = Number(button.dataset.reportOpen);
+    state.reportAttachments = [];
+    state.reportDraft = "";
+    state.reportDraftId = null;
     renderReports();
   }));
   document.querySelector("[data-report-action]")?.addEventListener("click", async (event) => {
@@ -870,7 +955,10 @@ async function renderReports() {
     try {
       await api(`/api/report-tickets/${state.reportId}`, { method: "PATCH", body: JSON.stringify({ status: statusValue }) });
       toast(statusValue === "closed" ? "Atendimento encerrado." : "Atendimento reaberto.");
-      state.reportStatus = statusValue;
+      state.reportStatus = statusValue === "closed" ? "closed" : "active";
+      state.reportAttachments = [];
+      state.reportDraft = "";
+      state.reportDraftId = null;
       renderReports();
     } catch (error) { toast(error.message, "error"); }
   });
@@ -878,12 +966,23 @@ async function renderReports() {
   replyForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = replyForm.querySelector("button[type=submit]");
+    const message = replyForm.querySelector("textarea[name=message]").value.trim();
+    if (!message && !state.reportAttachments.length) {
+      toast("Escreva uma mensagem ou adicione um anexo.", "error");
+      return;
+    }
     button.disabled = true;
     try {
+      const payload = new FormData();
+      payload.set("message", message);
+      state.reportAttachments.forEach((file) => payload.append("attachments", file, file.name));
       await api(`/api/report-tickets/${state.reportId}/messages`, {
         method: "POST",
-        body: new FormData(replyForm),
+        body: payload,
       });
+      state.reportAttachments = [];
+      state.reportDraft = "";
+      state.reportDraftId = null;
       toast("Resposta enviada ao autor.");
       renderReports();
     } catch (error) {
@@ -891,6 +990,10 @@ async function renderReports() {
       toast(error.message, "error");
     }
   });
+  if (replyForm) {
+    bindReportComposer(replyForm);
+    renderReportAttachments();
+  }
   const conversation = document.querySelector("#report-staff-conversation");
   if (conversation) conversation.scrollTop = conversation.scrollHeight;
 }

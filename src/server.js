@@ -837,8 +837,7 @@ app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateAp
 }));
 
 app.get("/api/report-tickets", authenticateStaff("reports.manage"), (req, res) => {
-  const status = ["waiting_staff", "waiting_member", "closed"].includes(req.query.status)
-    ? req.query.status : "waiting_staff";
+  const status = req.query.status === "closed" ? "closed" : "active";
   const reports = db.prepare(`
     SELECT r.id, r.reporter_id, r.reporter_tag, r.target_id, r.target_tag, r.conversation_status,
       r.created_at, r.updated_at,
@@ -846,9 +845,10 @@ app.get("/api/report-tickets", authenticateStaff("reports.manage"), (req, res) =
       (SELECT author_type FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_author_type,
       (SELECT COUNT(*) FROM member_report_messages m WHERE m.report_id = r.id) AS message_count
     FROM member_reports r
-    WHERE r.guild_id = ? AND r.conversation_status = ?
+    WHERE r.guild_id = ? AND ((? = 'active' AND r.conversation_status != 'closed')
+      OR (? = 'closed' AND r.conversation_status = 'closed'))
     ORDER BY r.updated_at DESC LIMIT 100
-  `).all(req.staff.guild.id, status);
+  `).all(req.staff.guild.id, status, status);
   res.json({ reports });
 });
 
