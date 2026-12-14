@@ -19,7 +19,7 @@ O arquivo de marca exibido no login e no painel é `public/ninex-logo.png`.
 5. Gere valores aleatórios e independentes de pelo menos 32 caracteres para `SESSION_SECRET` e `BOT_API_KEY`; nunca publique `.env`.
 6. Inicie com `npm.cmd start` e abra `PUBLIC_URL`.
 
-Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL` e `DISCORD_REDIRECT_URI` com a mesma origem HTTPS e mantenha `.env` fora do controle de versão. SQLite guarda sessões, punições, notas internas, tickets e auditoria em `DATABASE_PATH`.
+Para produção, use HTTPS, defina `NODE_ENV=production`, configure `PUBLIC_URL` e `DISCORD_REDIRECT_URI` com a mesma origem HTTPS e mantenha `.env` fora do controle de versão. SQLite guarda sessões, punições, notas internas, tickets e auditoria em `DATABASE_PATH`; anexos privados de denúncia ficam na pasta `report-attachments` ao lado do banco, portanto ambos precisam estar no Volume persistente.
 
 ## NineX Live
 
@@ -57,7 +57,7 @@ O painel não inicia na Railway sem um Volume conectado ao serviço. Isso evita 
 - A atualização do banco preserva a entrada dos cargos já cadastrados; ela pode ser revogada desmarcando **Entrar no painel**.
 - Todas as ações de moderação pelo painel e por slash commands passam pelo mesmo serviço, com responsável, alvo, motivo e horário persistidos.
 - Cada caso aceita um link HTTP(S) de evidência e pode ser consultado em `/case`. Membros podem entrar em `/appeal` com a conta Discord e contestar um caso; a equipe revisa em **Apelações**, e a decisão fica auditada e é enviada por DM. Aceitar uma apelação não remove a punição automaticamente: a equipe deve aplicar a reversão adequada, evitando ações automáticas sobre banimentos ou timeouts expirados.
-- Membros do servidor podem enviar relatos confidenciais pela página `/report` ou pelo comando `/report`; somente cargos com `reports.manage` podem consultar a fila e registrar decisões em **Denúncias**. A decisão é auditada e enviada ao autor por DM.
+- Membros do servidor podem abrir atendimentos confidenciais em `/report` ou pelo comando `/report`, pesquisar e selecionar o membro relacionado, anexar imagens/vídeos e conversar com a equipe no próprio site. São aceitos até 5 arquivos por mensagem, 25 MB por arquivo e 50 MB no total; os arquivos ficam privados no Volume persistente. Cargos com `reports.manage` acompanham a fila, respondem, encerram e reabrem atendimentos em **Atendimento de denúncias**; mensagens e decisões são auditadas.
 - Perfis de membros exibem cargos, presença disponível, punições, evidências, observações internas e eventos de entrada/saída. **Atividade da equipe** reúne volume de ações, tickets aguardando staff e tempo médio até a primeira resposta.
 - Sessões são armazenadas no SQLite e protegidas com cookie HTTP-only/SameSite, regeneração após login e validação CSRF em requisições mutáveis.
 - As rotas internas do bot exigem `BOT_API_KEY`; os segredos nunca são enviados ao navegador.

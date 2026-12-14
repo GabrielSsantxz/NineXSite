@@ -3,9 +3,12 @@ require("dotenv").config();
 const crypto = require("node:crypto");
 const path = require("node:path");
 const http = require("node:http");
+const fs = require("node:fs");
+const fsPromises = require("node:fs/promises");
 const express = require("express");
 const helmet = require("helmet");
 const { rateLimit } = require("express-rate-limit");
+const multer = require("multer");
 const { WebSocketServer, WebSocket } = require("ws");
 const { Client, GatewayIntentBits, Partials, PermissionFlagsBits, ChannelType } = require("discord.js");
 const db = require("./database");
@@ -37,9 +40,41 @@ const GUILD_ID = process.env.DISCORD_GUILD_ID;
 const PUBLIC_URL = process.env.PUBLIC_URL || `http://localhost:${PORT}`;
 const COOKIE_NAME = "mod_session";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
+const MAX_REPORT_ATTACHMENT_FILES = 5;
+const MAX_REPORT_ATTACHMENT_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_REPORT_ATTACHMENT_TOTAL_SIZE = 50 * 1024 * 1024;
+const REPORT_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "report-attachments");
 
 db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE left_at IS NULL").run();
 db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE status = 'active' AND broadcaster_id IS NOT NULL").run();
+fs.mkdirSync(REPORT_ATTACHMENT_DIRECTORY, { recursive: true });
+
+const reportAttachmentTypes = new Set([
+  "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
+  "video/mp4", "video/quicktime", "video/webm",
+]);
+const reportAttachmentUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, REPORT_ATTACHMENT_DIRECTORY),
+    filename: (_req, _file, callback) => callback(null, crypto.randomUUID()),
+  }),
+  limits: {
+    fileSize: MAX_REPORT_ATTACHMENT_FILE_SIZE,
+    files: MAX_REPORT_ATTACHMENT_FILES,
+    fields: 4,
+    fieldSize: 4000,
+    parts: MAX_REPORT_ATTACHMENT_FILES + 4,
+  },
+  fileFilter: (_req, file, callback) => {
+    if (!reportAttachmentTypes.has(file.mimetype)) {
+      return callback(Object.assign(
+        new Error("Anexe somente imagens ou vídeos nos formatos JPEG, PNG, GIF, WebP, AVIF, MP4, MOV ou WebM."),
+        { status: 400 },
+      ));
+    }
+    return callback(null, true);
+  },
+});
 
 function managedRoleIds(guildId) {
   const savedRoleIds = db.prepare(
@@ -137,6 +172,12 @@ function isDiscordConfigured() {
     && process.env.DISCORD_BOT_TOKEN && GUILD_ID && process.env.DISCORD_REDIRECT_URI);
 }
 
+function defaultDiscordAvatarUrl(userId) {
+  if (!/^\d{17,20}$/.test(userId || "")) return null;
+  const index = Number((BigInt(userId) >> 22n) % 6n);
+  return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
+}
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -200,6 +241,163 @@ function apiError(res, error) {
   const status = Number.isInteger(error.status) ? error.status : 500;
   if (status >= 500) console.error("Erro na API:", error);
   return res.status(status).json({ error: status >= 500 ? "Erro interno. Tente novamente." : error.message });
+}
+
+function receiveReportAttachments(req, res, next) {
+  reportAttachmentUpload.array("attachments", MAX_REPORT_ATTACHMENT_FILES)(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const tooLarge = ["LIMIT_FILE_SIZE", "LIMIT_FILE_COUNT"].includes(error.code);
+      return res.status(tooLarge ? 413 : 400).json({
+        error: tooLarge
+          ? "Envie até 5 arquivos, com no máximo 25 MB por arquivo e 50 MB no total."
+          : "Não foi possível processar os anexos enviados.",
+      });
+    }
+    if (error.status === 400) return res.status(400).json({ error: error.message });
+    return next(error);
+  });
+}
+
+function isValidReportAttachment(file, signature) {
+  const startsWith = (...bytes) => bytes.every((byte, index) => signature[index] === byte);
+  const isFtyp = signature.length >= 12 && signature.toString("ascii", 4, 8) === "ftyp";
+  switch (file.mimetype) {
+    case "image/jpeg": return file.size >= 4 && startsWith(0xff, 0xd8, 0xff);
+    case "image/png": return file.size >= 24
+      && startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+      && signature.toString("ascii", 12, 16) === "IHDR";
+    case "image/gif": return file.size >= 14 && ["GIF87a", "GIF89a"].includes(signature.toString("ascii", 0, 6));
+    case "image/webp": return file.size >= 12 && signature.toString("ascii", 0, 4) === "RIFF"
+      && signature.toString("ascii", 8, 12) === "WEBP";
+    case "image/avif": return file.size >= 16 && isFtyp && ["avif", "avis"].includes(signature.toString("ascii", 8, 12));
+    case "video/mp4": return file.size >= 16 && isFtyp;
+    case "video/quicktime": return file.size >= 16 && isFtyp && signature.toString("ascii", 8, 12) === "qt  ";
+    case "video/webm": return file.size >= 5 && startsWith(0x1a, 0x45, 0xdf, 0xa3);
+    default: return false;
+  }
+}
+
+async function removePendingReportFiles(files) {
+  await Promise.all(files.map(async (file) => {
+    try {
+      await fsPromises.unlink(file.path);
+    } catch (error) {
+      if (error.code !== "ENOENT") console.error("Falha ao remover anexo temporário de denúncia:", error);
+    }
+  }));
+}
+
+function cleanReportAttachmentName(name) {
+  return path.basename(name).replace(/[\\/]/g, "_").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 150) || "anexo";
+}
+
+async function saveReportMessage({
+  report, newReport, actorId, actorTag, authorType, body, files, conversationStatus,
+}) {
+  const cleanBody = typeof body === "string" ? body.trim() : "";
+  if (cleanBody.length > 4000 || (!cleanBody && !files.length)) {
+    throw Object.assign(new Error("Escreva uma mensagem de até 4.000 caracteres ou anexe pelo menos um arquivo."), { status: 400 });
+  }
+  let filesSaved = false;
+  try {
+    if (files.reduce((total, file) => total + file.size, 0) > MAX_REPORT_ATTACHMENT_TOTAL_SIZE) {
+      throw Object.assign(new Error("Os anexos desta mensagem ultrapassam o limite total de 50 MB."), { status: 413 });
+    }
+    for (const file of files) {
+      const handle = await fsPromises.open(file.path, "r");
+      const signature = Buffer.alloc(16);
+      try {
+        await handle.read(signature, 0, signature.length, 0);
+      } finally {
+        await handle.close();
+      }
+      if (!isValidReportAttachment(file, signature)) {
+        throw Object.assign(new Error(`O arquivo "${cleanReportAttachmentName(file.originalname)}" não corresponde ao formato informado.`), { status: 400 });
+      }
+    }
+    const createMessage = db.transaction(() => {
+      let reportId = report?.id;
+      if (report) {
+        const currentReport = db.prepare(`
+          SELECT reporter_id, conversation_status FROM member_reports WHERE id = ?
+        `).get(report.id);
+        if (!currentReport) throw Object.assign(new Error("Atendimento não encontrado."), { status: 404 });
+        if (currentReport.conversation_status === "closed") {
+          throw Object.assign(new Error("Este atendimento foi encerrado pela equipe."), { status: 409 });
+        }
+        if (authorType === "reporter" && currentReport.reporter_id !== actorId) {
+          throw Object.assign(new Error("Você não pode responder a este atendimento."), { status: 403 });
+        }
+      }
+      if (newReport) {
+        const result = db.prepare(`
+          INSERT INTO member_reports
+            (guild_id, reporter_id, reporter_tag, target_id, target_tag, description,
+              status, conversation_status, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', 'waiting_staff', datetime('now'))
+        `).run(newReport.guild_id, newReport.reporter_id, newReport.reporter_tag,
+          newReport.target_id, newReport.target_tag, cleanBody);
+        reportId = Number(result.lastInsertRowid);
+      }
+      const result = db.prepare(`
+        INSERT INTO member_report_messages (report_id, author_id, author_tag, author_type, body)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(reportId, actorId, actorTag, authorType, cleanBody);
+      const messageId = Number(result.lastInsertRowid);
+      const insertAttachment = db.prepare(`
+        INSERT INTO member_report_attachments
+          (report_id, message_id, uploader_id, original_name, content_type, file_size, storage_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const file of files) {
+        insertAttachment.run(reportId, messageId, actorId, cleanReportAttachmentName(file.originalname),
+          file.mimetype, file.size, file.filename);
+      }
+      db.prepare(`
+        UPDATE member_reports SET conversation_status = ?, status = 'pending', updated_at = datetime('now')
+        WHERE id = ?
+      `).run(conversationStatus, reportId);
+      recordActivity({
+        guildId: report?.guild_id || newReport.guild_id,
+        actorId,
+        actorTag,
+        targetId: report?.reporter_id || newReport.reporter_id,
+        targetTag: `Denúncia #${reportId}`,
+        action: newReport ? "report_submitted" : "report_message",
+        reason: newReport
+          ? `Novo atendimento de denúncia #${reportId}.`
+          : `${authorType === "staff" ? "Resposta da equipe" : "Nova mensagem do autor"} no atendimento #${reportId}.`,
+      });
+      return { reportId, messageId };
+    });
+    const result = createMessage();
+    filesSaved = true;
+    return result;
+  } finally {
+    if (!filesSaved) await removePendingReportFiles(files);
+  }
+}
+
+function reportThreadMessages(reportId) {
+  const messages = db.prepare(`
+    SELECT id, author_id, author_tag, author_type, body, created_at
+    FROM member_report_messages WHERE report_id = ? ORDER BY id
+  `).all(reportId);
+  const attachments = db.prepare(`
+    SELECT id, message_id, original_name, content_type, file_size
+    FROM member_report_attachments WHERE report_id = ? ORDER BY id
+  `).all(reportId);
+  const attachmentsByMessage = new Map();
+  for (const attachment of attachments) {
+    const current = attachmentsByMessage.get(attachment.message_id) || [];
+    current.push(attachment);
+    attachmentsByMessage.set(attachment.message_id, current);
+  }
+  return messages.map((message) => ({
+    ...message,
+    attachments: attachmentsByMessage.get(message.id) || [],
+  }));
 }
 
 function asyncRoute(handler) {
@@ -424,7 +622,7 @@ app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
     discordUsername: discordUser.username,
     discordAvatar: discordUser.avatar
       ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png?size=96`
-      : null,
+      : defaultDiscordAvatarUrl(discordUser.id),
     csrf: crypto.randomBytes(32).toString("base64url"),
   };
   if (oldId) db.prepare("DELETE FROM sessions WHERE sid = ?").run(oldId);
@@ -498,7 +696,7 @@ app.get("/api/appeal/session", authenticateAppealUser(), (req, res) => {
     user: {
       id: req.appealUser.user.id,
       username: req.appealUser.user.username,
-      avatar: req.session.discordAvatar,
+      avatar: req.session.discordAvatar || defaultDiscordAvatarUrl(req.session.discordId),
     },
     csrf: req.session.csrf,
   });
@@ -519,53 +717,227 @@ app.get("/api/report/session", authenticateGuildMember(), (req, res) => {
   });
 });
 
-app.post("/api/reports", mutating, appealLimiter, authenticateGuildMember(), asyncRoute(async (req, res) => {
-  const description = typeof req.body.description === "string" ? req.body.description.trim() : "";
-  const targetId = typeof req.body.targetId === "string" ? req.body.targetId.trim() : "";
-  const evidenceUrl = typeof req.body.evidenceUrl === "string" ? req.body.evidenceUrl.trim() : "";
-  if (description.length < 20 || description.length > 2000
-    || (targetId && (!/^\d{17,20}$/.test(targetId) || targetId === req.streamUser.user.id))
-    || evidenceUrl.length > 500) {
-    return res.status(400).json({ error: "Revise a denúncia: descreva o ocorrido (20–2.000 caracteres), informe um ID válido e use um link de evidência de até 500 caracteres." });
-  }
-  if (evidenceUrl) {
-    let parsed;
-    try { parsed = new URL(evidenceUrl); } catch {
-      return res.status(400).json({ error: "O link de evidência não é válido." });
-    }
-    if (!["http:", "https:"].includes(parsed.protocol)) {
-      return res.status(400).json({ error: "O link de evidência deve usar HTTP ou HTTPS." });
-    }
-  }
-  let targetTag = null;
-  if (targetId) {
-    const target = await req.streamUser.guild.members.fetch(targetId).catch((error) => {
+app.get("/api/report/members", authenticateGuildMember(), asyncRoute(async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+  if (query.length < 2) return res.json({ members: [] });
+  let members;
+  if (/^\d{17,20}$/.test(query)) {
+    const member = await req.streamUser.guild.members.fetch(query).catch((error) => {
       if ([10007, 10013].includes(error.code)) return null;
       throw error;
     });
-    targetTag = target?.user.tag || targetId;
+    members = member ? [member] : [];
+  } else {
+    members = [...(await req.streamUser.guild.members.fetch({ query, limit: 10 })).values()];
   }
-  const result = db.prepare(`
-    INSERT INTO member_reports (guild_id, reporter_id, reporter_tag, target_id, target_tag, description, evidence_url)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(req.streamUser.guild.id, req.streamUser.user.id, req.streamUser.user.tag,
-    targetId || null, targetTag, description, evidenceUrl || null);
-  const id = Number(result.lastInsertRowid);
-  recordActivity({
-    guildId: req.streamUser.guild.id,
+  res.json({
+    members: members.filter((member) => member.id !== req.streamUser.user.id).slice(0, 10).map((member) => ({
+      id: member.id,
+      username: member.user.username,
+      globalName: member.user.globalName,
+      tag: member.user.tag,
+      avatar: member.user.displayAvatarURL({ size: 64, extension: "png" }),
+    })),
+  });
+}));
+
+app.post("/api/reports", mutating, appealLimiter, authenticateGuildMember(), receiveReportAttachments, asyncRoute(async (req, res) => {
+  const description = typeof req.body.description === "string" ? req.body.description.trim() : "";
+  const targetId = typeof req.body.targetId === "string" ? req.body.targetId.trim() : "";
+  if (description.length < 20 || description.length > 2000 || !/^\d{17,20}$/.test(targetId)
+    || targetId === req.streamUser.user.id) {
+    await removePendingReportFiles(req.files || []);
+    return res.status(400).json({ error: "Selecione outro membro do servidor e descreva o ocorrido (20–2.000 caracteres)." });
+  }
+  const target = await req.streamUser.guild.members.fetch(targetId).catch(async (error) => {
+    if ([10007, 10013].includes(error.code)) {
+      await removePendingReportFiles(req.files || []);
+      return null;
+    }
+    await removePendingReportFiles(req.files || []);
+    throw error;
+  });
+  if (!target) return res.status(400).json({ error: "O membro selecionado não está mais no servidor." });
+  const { reportId } = await saveReportMessage({
+    newReport: {
+      guild_id: req.streamUser.guild.id,
+      reporter_id: req.streamUser.user.id,
+      reporter_tag: req.streamUser.user.tag,
+      target_id: target.id,
+      target_tag: target.user.tag,
+    },
     actorId: req.streamUser.user.id,
     actorTag: req.streamUser.user.tag,
-    targetId: targetId || String(id),
-    targetTag: targetTag || `Denúncia #${id}`,
-    action: "report_submitted",
-    reason: `Denúncia #${id} enviada para análise.`,
+    authorType: "reporter",
+    body: description,
+    files: req.files || [],
+    conversationStatus: "waiting_staff",
+  });
+  const report = db.prepare("SELECT id, target_tag FROM member_reports WHERE id = ?").get(reportId);
+  void notifyStaff(req.streamUser.guild, db,
+    `Novo atendimento de denúncia #${report.id} enviado por ${req.streamUser.user.tag} sobre ${report.target_tag}.`)
+    .catch((error) => console.error(`Falha ao notificar sobre a denúncia #${report.id}:`, error));
+  events.emit("update", { type: "report", id: report.id, status: "waiting_staff" });
+  res.status(201).json({ id: report.id });
+}));
+
+app.get("/api/my/reports", authenticateGuildMember(), (req, res) => {
+  const reports = db.prepare(`
+    SELECT r.id, r.target_id, r.target_tag, r.status, r.conversation_status, r.created_at, r.updated_at,
+      (SELECT body FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+      (SELECT author_type FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_author_type
+    FROM member_reports r
+    WHERE r.guild_id = ? AND r.reporter_id = ?
+    ORDER BY r.updated_at DESC LIMIT 50
+  `).all(req.streamUser.guild.id, req.streamUser.user.id);
+  res.json({ reports });
+});
+
+app.get("/api/my/reports/:id", authenticateGuildMember(), (req, res) => {
+  const report = db.prepare(`
+    SELECT * FROM member_reports WHERE id = ? AND guild_id = ? AND reporter_id = ?
+  `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+  if (!report) return res.status(404).json({ error: "Atendimento não encontrado." });
+  res.json({ report, messages: reportThreadMessages(report.id) });
+});
+
+app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateGuildMember(), receiveReportAttachments, asyncRoute(async (req, res) => {
+  const report = db.prepare(`
+    SELECT * FROM member_reports WHERE id = ? AND guild_id = ? AND reporter_id = ?
+  `).get(req.params.id, req.streamUser.guild.id, req.streamUser.user.id);
+  if (!report) {
+    await removePendingReportFiles(req.files || []);
+    return res.status(404).json({ error: "Atendimento não encontrado." });
+  }
+  if (report.conversation_status === "closed") {
+    await removePendingReportFiles(req.files || []);
+    return res.status(409).json({ error: "Este atendimento foi encerrado pela equipe." });
+  }
+  const { messageId } = await saveReportMessage({
+    report,
+    actorId: req.streamUser.user.id,
+    actorTag: req.streamUser.user.tag,
+    authorType: "reporter",
+    body: req.body.message,
+    files: req.files || [],
+    conversationStatus: "waiting_staff",
   });
   void notifyStaff(req.streamUser.guild, db,
-    `Nova denúncia #${id} enviada por ${req.streamUser.user.tag}${targetTag ? ` sobre ${targetTag}` : ""}.`)
-    .catch((error) => console.error(`Falha ao notificar sobre a denúncia #${id}:`, error));
-  events.emit("update", { type: "report", id, status: "pending" });
-  res.status(201).json({ id });
+    `Nova mensagem no atendimento de denúncia #${report.id} enviada por ${req.streamUser.user.tag}.`)
+    .catch((error) => console.error(`Falha ao notificar sobre a mensagem da denúncia #${report.id}:`, error));
+  events.emit("update", { type: "report", id: report.id, messageId, status: "waiting_staff" });
+  res.status(201).json({ ok: true });
 }));
+
+app.get("/api/report-tickets", authenticateStaff("reports.manage"), (req, res) => {
+  const status = ["waiting_staff", "waiting_member", "closed"].includes(req.query.status)
+    ? req.query.status : "waiting_staff";
+  const reports = db.prepare(`
+    SELECT r.id, r.reporter_id, r.reporter_tag, r.target_id, r.target_tag, r.conversation_status,
+      r.created_at, r.updated_at,
+      (SELECT body FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
+      (SELECT author_type FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_author_type,
+      (SELECT COUNT(*) FROM member_report_messages m WHERE m.report_id = r.id) AS message_count
+    FROM member_reports r
+    WHERE r.guild_id = ? AND r.conversation_status = ?
+    ORDER BY r.updated_at DESC LIMIT 100
+  `).all(req.staff.guild.id, status);
+  res.json({ reports });
+});
+
+app.get("/api/report-tickets/:id", authenticateStaff("reports.manage"), (req, res) => {
+  const report = db.prepare("SELECT * FROM member_reports WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!report) return res.status(404).json({ error: "Atendimento não encontrado." });
+  res.json({ report, messages: reportThreadMessages(report.id) });
+});
+
+app.post("/api/report-tickets/:id/messages", mutating, authenticateStaff("reports.manage"), receiveReportAttachments, asyncRoute(async (req, res) => {
+  const report = db.prepare("SELECT * FROM member_reports WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!report) {
+    await removePendingReportFiles(req.files || []);
+    return res.status(404).json({ error: "Atendimento não encontrado." });
+  }
+  if (report.conversation_status === "closed") {
+    await removePendingReportFiles(req.files || []);
+    return res.status(409).json({ error: "Reabra o atendimento antes de responder." });
+  }
+  const { messageId } = await saveReportMessage({
+    report,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    authorType: "staff",
+    body: req.body.message,
+    files: req.files || [],
+    conversationStatus: "waiting_member",
+  });
+  void req.staff.guild.members.fetch(report.reporter_id).then((member) => member.send({
+    content: `A equipe respondeu ao seu atendimento de denúncia #${report.id}. Consulte a conversa em ${PUBLIC_URL}/report.`,
+    allowedMentions: { parse: [] },
+  })).catch((error) => console.error(`Falha ao notificar o autor da denúncia #${report.id}:`, error));
+  events.emit("update", { type: "report", id: report.id, messageId, status: "waiting_member" });
+  res.status(201).json({ ok: true });
+}));
+
+app.patch("/api/report-tickets/:id", mutating, authenticateStaff("reports.manage"), (req, res) => {
+  const report = db.prepare("SELECT * FROM member_reports WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!report) return res.status(404).json({ error: "Atendimento não encontrado." });
+  const status = req.body.status;
+  if (status !== "closed" && status !== "waiting_staff") {
+    return res.status(400).json({ error: "Status de atendimento inválido." });
+  }
+  if (status === report.conversation_status || (status === "closed" && report.conversation_status === "closed")) {
+    return res.status(409).json({ error: "O atendimento já está nesse status." });
+  }
+  const close = status === "closed";
+  db.prepare(`
+    UPDATE member_reports SET conversation_status = ?, status = ?, reviewer_id = ?, reviewer_tag = ?,
+      reviewed_at = CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END,
+      decision = CASE WHEN ? = 1 THEN 'Atendimento encerrado pela equipe.' ELSE NULL END,
+      updated_at = datetime('now') WHERE id = ? AND guild_id = ?
+  `).run(status, close ? "resolved" : "pending", close ? req.staff.user.id : null,
+    close ? req.staff.user.tag : null, close ? 1 : 0, close ? 1 : 0, report.id, req.staff.guild.id);
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: report.reporter_id,
+    targetTag: `Denúncia #${report.id}`,
+    action: "report_decision",
+    reason: close ? `Atendimento de denúncia #${report.id} encerrado.` : `Atendimento de denúncia #${report.id} reaberto.`,
+  });
+  events.emit("update", { type: "report", id: report.id, status });
+  res.json({ ok: true });
+});
+
+app.get("/api/reports/:reportId/attachments/:attachmentId", authenticateGuildMember(), (req, res) => {
+  const attachment = db.prepare(`
+    SELECT a.*, r.reporter_id FROM member_report_attachments a
+    JOIN member_reports r ON r.id = a.report_id
+    WHERE a.id = ? AND a.report_id = ? AND r.guild_id = ?
+  `).get(req.params.attachmentId, req.params.reportId, req.streamUser.guild.id);
+  if (!attachment) return res.status(404).json({ error: "Anexo não encontrado." });
+  if (attachment.reporter_id !== req.streamUser.user.id && !req.streamUser.access.can("reports.manage")) {
+    return res.status(403).json({ error: "Você não pode acessar este anexo." });
+  }
+  if (path.basename(attachment.storage_name) !== attachment.storage_name) {
+    return res.status(404).json({ error: "Anexo não encontrado." });
+  }
+  const stream = fs.createReadStream(path.join(REPORT_ATTACHMENT_DIRECTORY, attachment.storage_name));
+  stream.on("error", (error) => {
+    console.error(`Falha ao ler anexo ${attachment.id} do atendimento #${attachment.report_id}:`, error);
+    if (!res.headersSent) res.status(404).json({ error: "O arquivo não está disponível." });
+    else res.destroy(error);
+  });
+  res.setHeader("Content-Type", attachment.content_type);
+  res.setHeader("Content-Length", attachment.file_size);
+  res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(attachment.original_name)}`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+  stream.pipe(res);
+});
 
 app.get("/api/reports", authenticateStaff("reports.manage"), (req, res) => {
   const status = ["pending", "resolved", "dismissed"].includes(req.query.status)
@@ -588,7 +960,8 @@ app.patch("/api/reports/:id", mutating, authenticateStaff("reports.manage"), asy
     return res.status(400).json({ error: "Informe uma decisão e uma justificativa entre 5 e 1.000 caracteres." });
   }
   const updated = db.prepare(`
-    UPDATE member_reports SET status = ?, reviewer_id = ?, reviewer_tag = ?, decision = ?,
+    UPDATE member_reports SET status = ?, conversation_status = 'closed',
+      reviewer_id = ?, reviewer_tag = ?, decision = ?, updated_at = datetime('now'),
       reviewed_at = datetime('now') WHERE id = ? AND guild_id = ? AND status = 'pending'
   `).run(status, req.staff.user.id, req.staff.user.tag, decision, report.id, req.staff.guild.id);
   if (updated.changes !== 1) {
@@ -603,11 +976,11 @@ app.patch("/api/reports/:id", mutating, authenticateStaff("reports.manage"), asy
     action: "report_decision",
     reason: `Denúncia #${report.id} ${status === "resolved" ? "resolvida" : "arquivada"}: ${decision}`,
   });
-  events.emit("update", { type: "report", id: report.id, status });
+  events.emit("update", { type: "report", id: report.id, status: "closed" });
   try {
     const member = await req.staff.guild.members.fetch(report.reporter_id);
     await member.send({
-      content: `Sua denúncia #${report.id} foi ${status === "resolved" ? "analisada" : "arquivada"}.\n\n${decision}`,
+      content: `Seu atendimento de denúncia #${report.id} foi encerrado.\n\n${decision}`,
       allowedMentions: { parse: [] },
     });
   } catch (error) {
@@ -969,6 +1342,7 @@ app.get("/api/logs", authenticateStaff("logs.read"), (req, res) => {
     "server_settings_change", "ticket_open", "ticket_claim", "ticket_close",
     "ticket_reopen", "ticket_note", "member_note",
     "appeal_submitted", "appeal_decision", "timeout_expired", "timeout_removed_external",
+    "report_message",
     "stream_schedule_created", "stream_schedule_cancelled", "stream_schedule_live",
     "raid_lockdown_start", "raid_lockdown_end",
     "report_submitted", "report_decision",

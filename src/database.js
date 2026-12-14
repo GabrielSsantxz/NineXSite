@@ -115,10 +115,37 @@ db.exec(`
     reviewer_tag TEXT,
     decision TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    reviewed_at TEXT
+    reviewed_at TEXT,
+    conversation_status TEXT NOT NULL DEFAULT 'waiting_staff'
+      CHECK(conversation_status IN ('waiting_staff', 'waiting_member', 'closed')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
   CREATE INDEX IF NOT EXISTS member_reports_queue
     ON member_reports(guild_id, status, created_at DESC);
+  CREATE TABLE IF NOT EXISTS member_report_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES member_reports(id) ON DELETE CASCADE,
+    author_id TEXT NOT NULL,
+    author_tag TEXT NOT NULL,
+    author_type TEXT NOT NULL CHECK(author_type IN ('reporter', 'staff')),
+    body TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS member_report_messages_thread
+    ON member_report_messages(report_id, id);
+  CREATE TABLE IF NOT EXISTS member_report_attachments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES member_reports(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES member_report_messages(id) ON DELETE CASCADE,
+    uploader_id TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    storage_name TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS member_report_attachments_thread
+    ON member_report_attachments(report_id, message_id);
   CREATE TABLE IF NOT EXISTS guild_settings (
     guild_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -231,11 +258,37 @@ for (const [table, column, definition] of [
   ["tickets", "last_member_message_at", "TEXT"],
   ["tickets", "last_staff_message_at", "TEXT"],
   ["tickets", "alert_sent_at", "TEXT"],
+  ["member_reports", "conversation_status", "TEXT NOT NULL DEFAULT 'waiting_staff' CHECK(conversation_status IN ('waiting_staff', 'waiting_member', 'closed'))"],
+  ["member_reports", "updated_at", "TEXT NOT NULL DEFAULT ''"],
 ]) {
   if (!db.pragma(`table_info(${table})`).some((item) => item.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
+
+db.exec(`CREATE INDEX IF NOT EXISTS member_reports_conversation_queue
+  ON member_reports(guild_id, conversation_status, updated_at DESC)`);
+
+db.exec(`
+  UPDATE member_reports SET updated_at = created_at WHERE updated_at = '';
+  UPDATE member_reports SET conversation_status = 'closed'
+    WHERE status IN ('resolved', 'dismissed') AND conversation_status = 'waiting_staff';
+  INSERT INTO member_report_messages (report_id, author_id, author_tag, author_type, body, created_at)
+  SELECT r.id, r.reporter_id, r.reporter_tag, 'reporter', r.description, r.created_at
+  FROM member_reports r
+  WHERE NOT EXISTS (
+    SELECT 1 FROM member_report_messages m WHERE m.report_id = r.id
+  );
+  INSERT INTO member_report_messages (report_id, author_id, author_tag, author_type, body, created_at)
+  SELECT r.id, COALESCE(r.reviewer_id, 'SYSTEM'), COALESCE(r.reviewer_tag, 'Equipe'),
+    'staff', r.decision, COALESCE(r.reviewed_at, r.updated_at)
+  FROM member_reports r
+  WHERE r.decision IS NOT NULL AND TRIM(r.decision) != ''
+    AND NOT EXISTS (
+      SELECT 1 FROM member_report_messages m
+      WHERE m.report_id = r.id AND m.author_type = 'staff' AND m.body = r.decision
+    );
+`);
 
 if (!db.pragma("table_info(stream_members)").some((column) => column.name === "is_guest")) {
   db.exec("ALTER TABLE stream_members ADD COLUMN is_guest INTEGER NOT NULL DEFAULT 0");

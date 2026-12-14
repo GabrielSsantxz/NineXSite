@@ -43,7 +43,7 @@ const navGroups = [
   { heading: "GERAL", links: [["dashboard", "Dashboard", "grid", "dashboard.read"], ["statistics", "Estatísticas", "chart", "dashboard.read"]] },
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
-  { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Denúncias", "file", "reports.manage"]] },
+  { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Atendimento de denúncias", "file", "reports.manage"]] },
   { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
@@ -63,7 +63,7 @@ const pageTitles = {
   activity: ["Atividade da equipe", "Ações registradas por responsáveis da equipe."],
   tickets: ["Central de suporte", "Atendimentos sincronizados entre o painel e o bot Discord."],
   appeals: ["Apelações", "Revise contestações de punições enviadas pelos membros."],
-  reports: ["Denúncias", "Analise relatos confidenciais enviados pela comunidade."],
+  reports: ["Atendimento de denúncias", "Converse com membros e acompanhe os relatos enviados ao servidor."],
   admin: ["Painel administrativo", "Resumo operacional e atalhos para as configurações principais."],
   channels: ["Canais e logs", "Escolha canais válidos para auditoria e organize os tickets."],
   automation: ["Automações", "Configure mensagens, proteção, cargos automáticos e anúncios agendados."],
@@ -418,6 +418,7 @@ function activityRow(item) {
     ticket_claim: "atribuição de atendimento", ticket_reopen: "reabertura de atendimento", ticket_note: "nota no atendimento",
     appeal_submitted: "apelação enviada", appeal_decision: "decisão de apelação",
     report_submitted: "denúncia enviada", report_decision: "decisão de denúncia",
+    report_message: "mensagem em denúncia",
     timeout_expired: "timeout encerrado", timeout_removed_external: "timeout removido fora do painel",
     stream_schedule_created: "sala agendada", stream_schedule_cancelled: "agendamento cancelado",
     stream_schedule_live: "sala publicada", raid_lockdown_start: "contenção anti-raid ativada",
@@ -579,7 +580,7 @@ function renderProfile(data) {
 
 function renderLogs(mode = "all") {
   const heading = pageHeading(state.page);
-  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="report_submitted">Denúncia enviada</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
+  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="report_submitted">Denúncia enviada</option><option value="report_message">Mensagem em denúncia</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
   const unban = mode === "punishments" && hasPermission("moderation.ban") ? `<button class="button" id="unban-button">${icon("check")}Desbanir por ID</button>` : "";
   document.querySelector("#page-content").innerHTML = `${pageHeading(state.page, unban)}<form class="toolbar" id="log-filters"><select class="select" name="action" aria-label="Tipo de ação">${options}</select><input class="input" name="actor" placeholder="ID do responsável"><input class="input" name="target" placeholder="ID do membro"><input class="input" type="date" name="from" aria-label="Data inicial"><input class="input" type="date" name="to" aria-label="Data final"><button class="button primary" type="submit">${icon("search")}Filtrar</button></form><div class="table-wrap" id="log-results"><div class="loading-lines"><span></span><span></span><span></span></div></div>`;
   const form = document.querySelector("#log-filters");
@@ -815,35 +816,83 @@ async function renderAppeals() {
 }
 
 async function renderReports() {
-  const status = state.reportStatus || "pending";
-  const { reports } = await api(`/api/reports?status=${status}`);
-  const tabs = [["pending", "Pendentes"], ["resolved", "Resolvidas"], ["dismissed", "Arquivadas"]];
-  const cards = reports.map((report) => `<article class="card appeal-card">
-    <div class="appeal-card-head"><div><span class="badge purple">Denúncia #${report.id}</span><span class="badge">${report.target_tag ? `Sobre ${escapeHtml(report.target_tag)}` : "Sem membro informado"}</span></div><time>${formatDate(report.created_at)}</time></div>
-    <div class="appeal-member"><strong>${escapeHtml(report.reporter_tag)}</strong><span>Enviada por · ${escapeHtml(report.reporter_id)}</span></div>
-    <div class="appeal-statement"><strong>Relato</strong><p>${escapeHtml(report.description)}</p></div>
-    ${report.evidence_url ? `<a href="${escapeHtml(report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência ${icon("arrow")}</a>` : ""}
-    ${report.status === "pending" ? `<div class="appeal-actions"><button class="button primary" data-report-decision="resolved" data-report-id="${report.id}">Marcar analisada</button><button class="button danger" data-report-decision="dismissed" data-report-id="${report.id}">Arquivar</button></div>` : `<div class="appeal-decision"><strong>${report.status === "resolved" ? "Analisada" : "Arquivada"} por ${escapeHtml(report.reviewer_tag || "staff")}</strong><p>${escapeHtml(report.decision || "")}</p></div>`}
-  </article>`).join("");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("reports")}<div class="toolbar appeal-tabs">${tabs.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-report-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${reports.length} denúncias</span></div><div class="appeal-list">${cards || emptyState("Nenhuma denúncia", "Os relatos enviados pela comunidade aparecerão aqui.", "file")}</div>`;
+  const status = state.reportStatus || "waiting_staff";
+  const { reports } = await api(`/api/report-tickets?status=${status}`);
+  const statuses = [
+    ["waiting_staff", "Aguardando equipe"],
+    ["waiting_member", "Aguardando autor"],
+    ["closed", "Encerrados"],
+  ];
+  state.reportId = state.reportId && reports.some((report) => Number(report.id) === Number(state.reportId))
+    ? Number(state.reportId) : reports.length ? Number(reports[0].id) : null;
+  const detail = state.reportId ? await api(`/api/report-tickets/${state.reportId}`) : null;
+  const ticketList = reports.map((report) => `<button type="button" class="report-ticket-item ${Number(report.id) === state.reportId ? "active" : ""}" data-report-open="${report.id}">
+    <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "waiting_staff" ? "amber" : "purple"}">${report.conversation_status === "waiting_staff" ? "Aguardando equipe" : "Aguardando autor"}</span></span>
+    <span class="report-ticket-target">Sobre ${escapeHtml(report.target_tag || "membro")}</span>
+    <span class="report-ticket-preview">${escapeHtml(report.reporter_tag)} · ${escapeHtml(report.last_message || "Sem mensagens")}</span>
+    <time>${formatDate(report.updated_at)}</time>
+  </button>`).join("");
+  const thread = detail ? detail.messages.map((message) => `<article class="report-message ${message.author_type === "staff" ? "own" : ""}">
+    <header><strong>${escapeHtml(message.author_tag)}${message.author_type === "staff" ? " · Staff" : " · Membro"}</strong><time>${formatDate(message.created_at)}</time></header>
+    ${message.body ? `<p>${escapeHtml(message.body).replace(/\n/g, "<br>")}</p>` : ""}
+    ${message.attachments.length ? `<div class="report-attachment-grid">${message.attachments.map((attachment) => {
+      const url = `/api/reports/${detail.report.id}/attachments/${attachment.id}`;
+      const name = escapeHtml(attachment.original_name);
+      return attachment.content_type.startsWith("image/")
+        ? `<a class="report-attachment report-attachment-image" href="${url}" target="_blank" rel="noopener noreferrer"><img src="${url}" alt="${name}" loading="lazy"><span>${name}</span></a>`
+        : `<div class="report-attachment report-attachment-video"><video src="${url}" controls preload="metadata"></video><span>${name}</span></div>`;
+    }).join("")}</div>` : ""}
+  </article>`).join("") : "";
+  const isClosed = detail?.report.conversation_status === "closed";
+  document.querySelector("#page-content").innerHTML = `${pageHeading("reports")}
+    <div class="toolbar appeal-tabs report-status-tabs">${statuses.map(([key, label]) => `<button class="button ${status === key ? "primary" : ""}" data-report-status="${key}">${label}</button>`).join("")}<span class="subtle-copy">${reports.length} atendimentos</span></div>
+    <div class="report-inbox-layout">
+      <aside class="card report-inbox-list">${ticketList || emptyState("Fila vazia", "Não há atendimentos nesta categoria.", "file")}</aside>
+      <section class="card report-staff-thread">
+        ${detail ? `<header class="report-thread-header"><div><span class="eyebrow">ATENDIMENTO #${detail.report.id}</span><h2>Sobre ${escapeHtml(detail.report.target_tag || "membro")}</h2><p>${escapeHtml(detail.report.reporter_tag)} · ${escapeHtml(detail.report.reporter_id)}</p></div><div class="report-staff-thread-actions"><span class="badge ${isClosed ? "" : "green"}">${isClosed ? "Encerrado" : detail.report.conversation_status === "waiting_staff" ? "Aguardando equipe" : "Aguardando autor"}</span>${isClosed ? `<button class="button small" data-report-action="reopen">Reabrir</button>` : `<button class="button small danger" data-report-action="close">Encerrar</button>`}</div></header>
+          ${detail.report.evidence_url ? `<a class="report-evidence-link" href="${escapeHtml(detail.report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência externa</a>` : ""}
+          <div id="report-staff-conversation" class="report-conversation">${thread || emptyState("Conversa vazia", "As mensagens aparecerão aqui.", "file")}</div>
+          ${isClosed ? `<div class="report-closed-note">Atendimento encerrado. Reabra para continuar respondendo.</div>` : `<form id="report-staff-reply" class="report-reply-form"><label class="field" for="staff-report-message">Responder ao autor</label><textarea class="textarea" id="staff-report-message" name="message" maxlength="4000" placeholder="Escreva sua resposta..."></textarea><div class="report-reply-controls"><label class="button report-attach-button" for="staff-report-files">Anexar arquivos</label><input id="staff-report-files" name="attachments" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Até 5 arquivos · 50 MB no total</span><button class="button primary" type="submit">Enviar resposta</button></div></form>`}`
+          : emptyState("Selecione um atendimento", "Abra uma denúncia na lista para ler e responder à conversa.", "file")}
+      </section>
+    </div>`;
   document.querySelectorAll("[data-report-status]").forEach((button) => button.addEventListener("click", () => {
     state.reportStatus = button.dataset.reportStatus;
+    state.reportId = null;
     renderReports();
   }));
-  document.querySelectorAll("[data-report-decision]").forEach((button) => button.addEventListener("click", async () => {
-    const statusValue = button.dataset.reportDecision;
-    const decision = await promptModal(statusValue === "resolved" ? "Registrar análise" : "Arquivar denúncia",
-      "Escreva uma resposta que será enviada ao autor por mensagem direta.", [], "Resposta ao autor");
-    if (!decision) return;
+  document.querySelectorAll("[data-report-open]").forEach((button) => button.addEventListener("click", () => {
+    state.reportId = Number(button.dataset.reportOpen);
+    renderReports();
+  }));
+  document.querySelector("[data-report-action]")?.addEventListener("click", async (event) => {
+    const statusValue = event.currentTarget.dataset.reportAction === "close" ? "closed" : "waiting_staff";
     try {
-      await api(`/api/reports/${button.dataset.reportId}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: statusValue, decision }),
-      });
-      toast("Análise registrada e autor notificado.");
+      await api(`/api/report-tickets/${state.reportId}`, { method: "PATCH", body: JSON.stringify({ status: statusValue }) });
+      toast(statusValue === "closed" ? "Atendimento encerrado." : "Atendimento reaberto.");
+      state.reportStatus = statusValue;
       renderReports();
     } catch (error) { toast(error.message, "error"); }
-  }));
+  });
+  const replyForm = document.querySelector("#report-staff-reply");
+  replyForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = replyForm.querySelector("button[type=submit]");
+    button.disabled = true;
+    try {
+      await api(`/api/report-tickets/${state.reportId}/messages`, {
+        method: "POST",
+        body: new FormData(replyForm),
+      });
+      toast("Resposta enviada ao autor.");
+      renderReports();
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, "error");
+    }
+  });
+  const conversation = document.querySelector("#report-staff-conversation");
+  if (conversation) conversation.scrollTop = conversation.scrollHeight;
 }
 
 async function ticketOperation(id, operation) {
