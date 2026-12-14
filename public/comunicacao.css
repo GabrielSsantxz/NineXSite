@@ -1033,3 +1033,140 @@ body:has(.room-stage:not(.hidden)) #communication-app {
   .screen-shelf-tile { width: 230px; min-width: 210px; grid-template-columns: 78px minmax(0,1fr) 16px; gap: 8px; padding: 5px; }
   .screen-shelf-preview { height: 48px; }
 }
+
+.room-stage:not(.hidden) { grid-template-rows: 60px 32px minmax(0,1fr) 72px; }
+.room-header { height: 60px; }
+.room-header-left { gap: 12px; }
+.room-home {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-color: transparent !important;
+  border-radius: 10px;
+  color: #a7a2af !important;
+  background: transparent !important;
+}
+.room-home:hover { color: #f0eafa !important; background: #ffffff08 !important; }
+.room-stage .room-header strong { font-size: 14px; font-weight: 600; }
+.room-stage .room-header button svg { width: 17px; height: 17px; }
+.room-stage .room-private { border: 1px solid #8b5cf629; color: #c9b4f4; background: #8b5cf610; }
+.room-stage .stream-controls {
+  height: 72px;
+  gap: 4px;
+  border-top: 1px solid #ffffff0a;
+  background: #0c0c10;
+}
+.room-stage .stream-controls button,
+.room-stage .stream-controls .control-end,
+.room-stage .stream-controls .control-close {
+  display: grid;
+  width: 68px;
+  min-width: 52px;
+  height: 54px;
+  flex: 0 1 68px;
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  padding: 4px 5px;
+  color: #a9a5b0;
+  background: transparent;
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+.room-stage .stream-controls button:hover {
+  transform: none;
+  border-color: #ffffff0b;
+  color: #f0edf4;
+  background: #ffffff07;
+}
+.room-stage .stream-controls button:focus-visible,
+.screen-shelf-toggle:focus-visible {
+  outline: 2px solid #a78bfa;
+  outline-offset: 2px;
+}
+.room-stage .stream-controls button svg { width: 18px; height: 18px; }
+.room-stage .stream-controls .mic-muted-mark,
+.room-stage .stream-controls .audio-muted-mark { display: none; }
+.room-stage .stream-controls .control-mic.red .mic-muted-mark,
+.room-stage .stream-controls .control-small.muted .audio-muted-mark { display: block; }
+.room-stage .stream-controls button small {
+  color: inherit;
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1;
+}
+.room-stage .stream-controls .control-mic.red {
+  color: #e89aa1;
+  border-color: transparent;
+  background: transparent;
+}
+.room-stage .stream-controls .control-mic.red:hover { color: #ffb8bf; background: #f871710d; }
+.room-stage .stream-controls .control-mic:not(.red) { color: #cfc8dc; background: transparent; }
+.room-stage .stream-controls .control-small.muted { color: #e89aa1; border-color: transparent; background: transparent; }
+.room-stage .stream-controls .control-share { color: #c7b1f3; }
+.room-stage .stream-controls .control-share.sharing {
+  border-color: #8b5cf626;
+  color: #dfcfff;
+  background: #8b5cf612;
+}
+.room-stage .stream-controls .control-end { color: #96919d; }
+.room-stage .stream-controls .control-end:hover { color: #e9e5ed; }
+.room-stage .stream-controls .control-close {
+  color: #e69da4;
+  border-color: transparent;
+  background: transparent;
+}
+.room-stage .stream-controls .control-close:hover { color: #ffb8bf; background: #f871710d; }
+.screen-shelf-toggle {
+  min-height: 34px;
+  gap: 7px;
+  border-color: transparent;
+  border-radius: 9px;
+  color: #c8c3ce;
+  background: rgba(8,8,11,.48);
+  font-size: 11px;
+}
+.screen-shelf-toggle:hover, .screen-shelf-toggle[aria-expanded="true"] {
+  transform: none;
+  border-color: #ffffff12;
+  color: #f0edf4;
+  background: rgba(15,14,20,.88);
+}
+.screen-shelf-count { min-width: 18px; height: 18px; border-radius: 6px; font-size: 10px; }
+
+@media (max-width: 760px) {
+  .room-stage:not(.hidden) {
+    grid-template-rows: 54px 30px minmax(0,1fr) calc(66px + env(safe-area-inset-bottom, 0px));
+  }
+  .room-header { height: 54px; }
+  .room-header-left { gap: 8px; }
+  .room-home { width: 32px; height: 32px; }
+  .room-stage .room-header strong { max-width: 48vw; font-size: 13px; }
+  .room-stage .stream-controls {
+    height: calc(66px + env(safe-area-inset-bottom, 0px));
+    gap: 2px;
+    padding: 0 5px env(safe-area-inset-bottom, 0px);
+  }
+  .room-stage .stream-controls button,
+  .room-stage .stream-controls .control-end,
+  .room-stage .stream-controls .control-close {
+    width: 64px;
+    height: 50px;
+    flex-basis: 64px;
+    gap: 3px;
+    border-radius: 9px;
+    padding: 3px 2px;
+  }
+  .room-stage .stream-controls button svg { width: 17px; height: 17px; }
+  .room-stage .stream-controls button small { font-size: 8px; }
+}
+@media (max-width: 360px) {
+  .room-stage .stream-controls button,
+  .room-stage .stream-controls .control-end,
+  .room-stage .stream-controls .control-close {
+    min-width: 46px;
+    flex-basis: 58px;
+  }
+}

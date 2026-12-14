@@ -199,6 +199,7 @@ function showRoom() {
   $("#watch-count").textContent = String(state.participants.length);
   renderParticipants(state.participants);
   renderScreenShelf();
+  updateRoomControls();
   $("#end-room").classList.toggle("hidden", !["owner", "moderator"].includes(state.currentRole));
   loadMessages();
   connectSocket();
@@ -285,6 +286,34 @@ function renderScreenShelf() {
     mainVideo?.scrollIntoView({ behavior: "smooth", block: "center" });
     $("#toggle-screen-shelf")?.click();
   });
+}
+
+function updateRoomControls() {
+  const mic = $("#toggle-mic");
+  if (mic) {
+    const micLabel = state.muted ? "Ativar microfone" : "Silenciar microfone";
+    mic.classList.toggle("red", state.muted);
+    mic.setAttribute("aria-label", micLabel);
+    mic.setAttribute("title", micLabel);
+    mic.setAttribute("aria-pressed", String(!state.muted));
+  }
+  const audio = $("#toggle-audio");
+  if (audio) {
+    const audioLabel = state.audioEnabled ? "Desativar áudio" : "Ativar áudio";
+    audio.classList.toggle("muted", !state.audioEnabled);
+    audio.setAttribute("aria-label", audioLabel);
+    audio.setAttribute("title", audioLabel);
+    audio.setAttribute("aria-pressed", String(state.audioEnabled));
+  }
+  const share = $("#share-screen");
+  if (share) {
+    const shareLabel = state.isSharing ? "Parar compartilhamento" : "Compartilhar tela";
+    share.classList.toggle("sharing", state.isSharing);
+    share.setAttribute("aria-label", shareLabel);
+    share.setAttribute("title", shareLabel);
+    share.setAttribute("aria-pressed", String(state.isSharing));
+    share.querySelector("small").textContent = state.isSharing ? "Transmitindo" : "Tela";
+  }
 }
 
 async function kickParticipant(userId) {
@@ -592,7 +621,7 @@ async function shareScreen() {
     state.isSharing = true;
     state.broadcasterId = state.user.id;
     state.broadcasterTag = state.user.globalName || state.user.username;
-    $("#share-screen small").textContent = "Parar";
+    updateRoomControls();
     $("#waiting-stream").classList.add("hidden");
     renderScreenShelf();
     state.broadcastAnnounced = true;
@@ -613,16 +642,14 @@ async function toggleMic() {
     if (track) {
       track.enabled = !track.enabled;
       state.muted = !track.enabled;
-      $("#toggle-mic").classList.toggle("red", state.muted);
-      $("#header-mic").classList.toggle("muted", state.muted);
+      updateRoomControls();
     }
     return;
   }
   try {
     state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     state.muted = false;
-    $("#toggle-mic").classList.remove("red");
-    $("#header-mic").classList.remove("muted");
+    updateRoomControls();
     state.peers.forEach((peer) => {
       state.micStream.getTracks().forEach((track) => peer.addTrack(track, state.micStream));
     });
@@ -635,7 +662,7 @@ function stopScreen() {
   state.screenStream?.getTracks().forEach((track) => track.stop());
   state.screenStream = null;
   state.isSharing = false;
-  $("#share-screen small").textContent = "Tela";
+  updateRoomControls();
   state.broadcastAnnounced = false;
   $("#screen-video").srcObject = null;
   state.broadcasterId = null;
@@ -670,7 +697,10 @@ function cleanupRoom() {
   state.screenStream = null;
   state.micStream = null;
   state.isSharing = false;
+  state.muted = true;
+  state.audioEnabled = true;
   state.broadcastAnnounced = false;
+  updateRoomControls();
   document.querySelectorAll("[data-peer-audio]").forEach((audio) => audio.remove());
   stopVideo();
 }
@@ -723,9 +753,7 @@ function setupEvents() {
     $("#screen-shelf").classList.toggle("hidden", expanded);
   });
   $("#share-screen").addEventListener("click", shareScreen);
-  $("#share-screen-main").addEventListener("click", shareScreen);
   $(".room-home").addEventListener("click", () => location.assign("/comunicacao"));
-  $("#header-mic").addEventListener("click", toggleMic);
   $("#copy-room-link").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("#room-link-input").value);
@@ -735,9 +763,6 @@ function setupEvents() {
       document.execCommand("copy");
     }
   });
-  $("#invite-room").addEventListener("click", async () => {
-    await $("#copy-room-link").click();
-  });
   $("#close-notice").addEventListener("click", () => $(".room-notice").remove());
   $("#toggle-mic").addEventListener("click", toggleMic);
   $("#leave-room").addEventListener("click", leaveRoom);
@@ -746,7 +771,7 @@ function setupEvents() {
     document.querySelectorAll("[data-peer-audio]").forEach((audio) => {
       audio.muted = !state.audioEnabled;
     });
-    $("#toggle-audio").classList.toggle("muted", !state.audioEnabled);
+    updateRoomControls();
   });
   $("#end-room").addEventListener("click", async () => {
     if (!window.confirm("Encerrar esta sala para todos os participantes?")) return;
