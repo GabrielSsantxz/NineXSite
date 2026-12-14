@@ -156,6 +156,7 @@ function elapsedTime(startValue, endValue) {
 }
 
 function hasPermission(permission) {
+  if (!permission) return true;
   return state.permissions.includes("*") || state.permissions.includes(permission);
 }
 
@@ -347,7 +348,8 @@ function refreshStatsPage(force = false) {
 
 function navigate(page) {
   if (!pageTitles[page]) return;
-  if (!hasPermission(navGroups.flatMap((group) => group.links).find((link) => link[0] === page)?.[3] || "dashboard.read")) {
+  const requiredPermission = navGroups.flatMap((group) => group.links).find((link) => link[0] === page)?.[3];
+  if (!hasPermission(requiredPermission)) {
     toast("Seu cargo não tem acesso a esta página.", "error");
     return;
   }
