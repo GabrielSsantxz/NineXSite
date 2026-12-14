@@ -90,7 +90,8 @@ body {
   font: 700 13px "DM Sans", sans-serif;
   box-shadow: 0 10px 28px rgba(90,99,190,.18);
 }
-.discord-icon { display: inline-grid; width: 20px; height: 20px; margin-right: 7px; place-items: center; border-radius: 50%; background: rgba(255,255,255,.16); font-size: 10px; }
+.discord-icon { display: inline-grid; width: 20px; height: 20px; margin-right: 7px; place-items: center; border-radius: 50%; background: rgba(255,255,255,.16); }
+.discord-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .room-actions {
   width: min(470px, 100%);
   margin: 16px auto 0;
@@ -142,6 +143,7 @@ body {
 .privacy-card strong { font-size: 12px; }
 .privacy-card span { color: var(--muted); font-size: 9px; }
 .privacy-card.active { border-color: rgba(238,102,114,.45); background: rgba(238,102,114,.08); }
+.privacy-card:disabled { opacity: .45; cursor: not-allowed; }
 .public-rooms { width: min(470px, 100%); margin: 18px auto 0; }
 .public-rooms-button {
   width: 100%;
@@ -272,6 +274,7 @@ body:has(.room-stage:not(.hidden)) #communication-app {
   font-size: 9px;
 }
 .room-notice button { margin-left: auto; border: 0; color: #9da4b4; background: transparent; cursor: pointer; }
+.room-notice > svg { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: #9da4b4; stroke-width: 1.6; }
 .room-stage .stage-grid {
   display: grid;
   grid-template-columns: 178px minmax(0, 1fr) 300px;
@@ -318,7 +321,8 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .role-badge.owner { color: #f2c86f; }
 .role-badge.owner svg { fill: #f2c86f22; }
 .role-badge.admin { color: #8fb7ff; }
-.kick-participant { margin-left: auto; width: 24px; height: 24px; border: 1px solid #e15a6633; border-radius: 6px; color: #f3a2aa; background: #e15a6612; cursor: pointer; }
+.kick-participant { display: grid; margin-left: auto; width: 24px; height: 24px; place-items: center; border: 1px solid #e15a6633; border-radius: 6px; color: #f3a2aa; background: #e15a6612; cursor: pointer; }
+.kick-participant svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; }
 .people-panel .participant small { color: #858c9d; font-size: 8px; }
 .room-main {
   position: relative;
@@ -422,7 +426,8 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .chat-header button { width: 28px; height: 28px; border: 0; color: #aeb3bf; background: transparent; cursor: pointer; }
 .chat-messages { position: relative; overflow-y: auto; padding: 10px 12px; }
 .chat-empty { position: absolute; left: 50%; top: 43%; display: grid; place-items: center; transform: translate(-50%, -50%); color: #858b9b; text-align: center; }
-.chat-empty-icon { width: 38px; height: 38px; margin-bottom: 7px; border-radius: 50%; color: #11131a; background: #e4e7ef; font-size: 12px; line-height: 38px; }
+.chat-empty-icon { display: grid; width: 38px; height: 38px; margin-bottom: 7px; place-items: center; border-radius: 50%; color: #11131a; background: #e4e7ef; }
+.chat-empty-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; }
 .chat-empty strong { color: #d7dae3; font-size: 9px; }
 .chat-empty span { margin-top: 3px; font-size: 8px; }
 .chat-message { padding: 7px 0; border-bottom: 1px solid #ffffff09; font-size: 9px; }
@@ -457,14 +462,20 @@ body:has(.room-stage:not(.hidden)) #communication-app {
 .room-stage .stream-controls button small { font-size: 7px; }
 .room-stage .stream-controls button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .room-stage .stream-controls .control-mic { color: #fff; background: #df4d58; }
-.room-stage .stream-controls .control-end { width: 58px; color: #ffb2b8; border-color: #e1576230; background: #4a1d22; }
+.room-stage .stream-controls .control-mic:not(.red) { color: #d8dbe5; background: #171922; }
+.room-stage .stream-controls .muted { color: #ffb2b8; border-color: #e1576230; background: #4a1d22; }
+.room-stage .stream-controls .control-end { width: 48px; color: #bdc2ce; background: #171922; }
+.room-stage .stream-controls .control-close { width: 58px; color: #ffb2b8; border-color: #e1576230; background: #4a1d22; }
 @media (max-width: 980px) {
   .room-stage .stage-grid { grid-template-columns: 150px minmax(0, 1fr) 240px; }
   .room-header-actions button:nth-of-type(n+3) { display: none; }
 }
 @media (max-width: 760px) {
-  .room-stage .stage-grid { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 1fr) 180px; }
-  .people-panel { display: none; }
+  .room-stage .stage-grid { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 1fr) 88px 180px; }
+  .people-panel { display: block; min-height: 0; overflow-x: auto; border-right: 0; border-top: 1px solid #ffffff0d; padding: 6px 10px; }
+  .people-panel h3 { margin-bottom: 4px; }
+  #participants-list { display: flex; gap: 6px; overflow-x: auto; }
+  .people-panel .participant { flex: 0 0 auto; min-height: 36px; }
   .chat-panel { border-left: 0; border-top: 1px solid #ffffff0d; }
   .room-stage .video-stage { width: calc(100% - 20px); height: 260px; min-height: 260px; }
   .room-link-row, .quick-actions, .share-main { width: calc(100% - 40px); }

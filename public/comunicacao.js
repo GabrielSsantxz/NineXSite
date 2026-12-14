@@ -4,10 +4,21 @@ const state = {
   room: null,
   participants: [],
   socket: null,
+  socketJoined: false,
   peers: new Map(),
+  pendingIce: new Map(),
+  remoteAudioStreams: new Map(),
   screenStream: null,
   micStream: null,
   privateRoom: false,
+  broadcasterId: null,
+  muted: true,
+  audioEnabled: true,
+  isSharing: false,
+  adminRoom: false,
+  reconnectAttempts: 0,
+  reconnectTimer: null,
+  broadcastAnnounced: false,
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -26,6 +37,11 @@ function toast(message) {
   toast.timer = window.setTimeout(() => holder.classList.remove("visible"), 3200);
 }
 
+function discordLoginUrl() {
+  const returnTo = `${location.pathname}${location.search}`;
+  return `/auth/discord?next=${encodeURIComponent(returnTo)}`;
+}
+
 async function api(url, options = {}) {
   const headers = options.headers ? new Headers(options.headers) : new Headers();
   if (options.body) headers.set("Content-Type", "application/json");
@@ -42,40 +58,53 @@ function setAuthenticated(me) {
   state.user = me.user;
   state.csrf = me.csrf;
   $("#header-login")?.remove();
-  $("#header-user").innerHTML = `<button class="user-button" id="public-user">${escapeHtml(me.user.globalName || me.user.username)}</button>`;
+  $("#header-user").innerHTML = `<span class="user-button">${escapeHtml(me.user.globalName || me.user.username)}</span>`;
   $("#discord-login").innerHTML = "Criar ou entrar em uma sala";
 }
 
 async function loadUser() {
   try {
     setAuthenticated(await api("/api/me"));
-  } catch (error) {
-    const login = () => { location.href = "/auth/discord"; };
+  } catch {
+    const login = () => { location.href = discordLoginUrl(); };
     $("#discord-login").addEventListener("click", login);
     $("#header-login").addEventListener("click", login);
   }
 }
 
 async function loadRooms() {
-  if (!state.user) {
-    location.href = "/auth/discord";
-    return;
-  }
   try {
-    const data = await api("/api/streams/rooms");
-    $("#online-count").textContent = `${data.rooms.reduce((sum, room) => sum + room.participant_count, 0)} pessoas online`;
+    const data = await api("/api/streams/public-rooms");
+    if (!data.enabled) {
+      $("#online-count").textContent = "Salas temporariamente desativadas";
+      $("#rooms-grid").innerHTML = '<p class="room-card"><strong>O sistema de salas está desativado.</strong></p>';
+      $("#rooms-grid").classList.remove("hidden");
+      $(".room-actions").classList.add("hidden");
+      $("#toggle-public-rooms").classList.add("hidden");
+      return;
+    }
+    const limitInput = $("#room-limit");
+    limitInput.max = String(Math.min(data.maxParticipants, 12));
+    limitInput.value = String(Math.min(Number(limitInput.value), Number(limitInput.max)));
+    const privateOption = document.querySelector('.privacy-card[data-private="true"]');
+    privateOption.disabled = !data.allowPrivate;
+    privateOption.title = data.allowPrivate ? "" : "Salas privadas desativadas pela administração";
+    $("#online-count").textContent = `${data.onlineCount} pessoas online`;
     const holder = $("#rooms-grid");
     holder.innerHTML = data.rooms.map((room) => `
       <article class="room-card">
         <div>
           <strong>${escapeHtml(room.name)}</strong>
-          <span>${room.is_private ? "Sala privada" : "Sala pública"} · ${room.participant_count}/${room.max_participants}</span>
+          <span>Sala pública · ${room.participant_count}/${room.max_participants} · ${room.is_live ? "Transmitindo" : "Aguardando"}</span>
         </div>
-        ${room.is_private ? "" : `<button type="button" data-room-id="${room.id}">Entrar</button>`}
+        <button type="button" data-room-id="${escapeHtml(room.id)}">Entrar</button>
       </article>
     `).join("") || '<p class="room-card"><strong>Nenhuma sala ativa</strong></p>';
     holder.querySelectorAll("[data-room-id]").forEach((button) => {
-      button.addEventListener("click", () => joinRoom(button.dataset.roomId));
+      button.addEventListener("click", () => {
+        if (!state.user) return location.assign(discordLoginUrl());
+        joinRoom(button.dataset.roomId);
+      });
     });
   } catch (error) {
     toast(error.message);
@@ -85,7 +114,7 @@ async function loadRooms() {
 async function createRoom(event) {
   event.preventDefault();
   if (!state.user) {
-    location.href = "/auth/discord";
+    location.href = discordLoginUrl();
     return;
   }
   const form = new FormData(event.currentTarget);
@@ -98,8 +127,12 @@ async function createRoom(event) {
         private: state.privateRoom,
       }),
     });
-    await joinRoom(created.room.id);
+    const entered = await joinRoom(created.room.id);
     if (created.inviteUrl) {
+      if (!entered) {
+        toast(`Sala criada, mas não foi possível entrar agora. Link: ${created.inviteUrl}`);
+        return;
+      }
       try {
         await navigator.clipboard.writeText(created.inviteUrl);
       } catch {}
@@ -118,16 +151,19 @@ async function joinRoom(roomId, code = "") {
     });
     state.room = joined.room;
     state.participants = joined.participants;
+    state.adminRoom = false;
     showRoom();
+    return true;
   } catch (error) {
     toast(error.message);
+    return false;
   }
 }
 
 async function joinByCode(event) {
   event.preventDefault();
   if (!state.user) {
-    location.href = "/auth/discord";
+    location.href = discordLoginUrl();
     return;
   }
   const value = new FormData(event.currentTarget).get("code").trim();
@@ -140,6 +176,7 @@ async function joinByCode(event) {
     });
     state.room = joined.room;
     state.participants = joined.participants;
+    state.adminRoom = false;
     showRoom();
   } catch (error) {
     toast(error.message);
@@ -154,10 +191,13 @@ function showRoom() {
   $("#stage-name").textContent = state.room.name;
   $("#stage-code").textContent = state.room.code || "";
   $("#stage-private").textContent = state.room.is_private ? "Privada" : "Pública";
+  $("#room-identity").textContent = `Conectado como ${state.user.globalName || state.user.username}.`;
   const inviteUrl = `${location.origin}/invite/${state.room.code}`;
   $("#room-link-input").value = inviteUrl;
   $("#people-count").textContent = String(state.participants.length);
+  $("#watch-count").textContent = String(state.participants.length);
   renderParticipants(state.participants);
+  $("#end-room").classList.toggle("hidden", !["owner", "moderator"].includes(state.currentRole));
   loadMessages();
   connectSocket();
 }
@@ -173,17 +213,29 @@ async function loadMessages() {
 
 function renderMessages(messages) {
   const holder = $("#chat-messages");
-  holder.innerHTML = messages.map((message) => `
+  holder.innerHTML = messages.length ? messages.map((message) => `
     <article class="chat-message">
       <strong>${escapeHtml(message.user_tag)}</strong>
       <p>${escapeHtml(message.message)}</p>
     </article>
-  `).join("");
+  `).join("") : '<div class="chat-empty"><div class="chat-empty-icon"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.5A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11.5h.01M12 11.5h.01M16 11.5h.01"/></svg></div><strong>Nenhuma mensagem ainda</strong><span>Diga oi para quem chegar</span></div>';
+  holder.scrollTop = holder.scrollHeight;
+}
+
+function appendMessage(message) {
+  const holder = $("#chat-messages");
+  if (!holder) return;
+  holder.querySelector(".chat-empty")?.remove();
+  const article = document.createElement("article");
+  article.className = "chat-message";
+  article.innerHTML = `<strong>${escapeHtml(message.user_tag)}</strong><p>${escapeHtml(message.message)}</p>`;
+  holder.append(article);
   holder.scrollTop = holder.scrollHeight;
 }
 
 function renderParticipants(participants) {
   $("#people-count").textContent = String(participants.length);
+  $("#watch-count").textContent = String(participants.length);
   const holder = $("#participants-list");
   const me = participants.find((participant) => participant.user_id === state.user?.id);
   state.currentRole = me?.role || "participant";
@@ -194,7 +246,7 @@ function renderParticipants(participants) {
         <strong>${escapeHtml(participant.user_tag)} ${participant.role === "owner" ? '<span class="role-badge owner" title="Dono"><svg viewBox="0 0 24 24"><path d="m3 8 4 4 5-7 5 7 4-4-2 11H5Z"/></svg></span>' : participant.role === "moderator" ? '<span class="role-badge admin" title="Administrador"><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8 7 10 4-2 7-5.5 7-10V6Z"/><path d="m9 12 2 2 4-4"/></svg></span>' : ""}</strong>
         <small>${participant.role === "owner" ? "Dono" : participant.role === "moderator" ? "Administrador" : "Participante"}</small>
       </div>
-      ${["owner", "moderator"].includes(state.currentRole) && participant.role !== "owner" && participant.role !== "moderator" && participant.user_id !== state.user?.id ? `<button class="kick-participant" data-kick="${escapeHtml(participant.user_id)}" title="Remover participante">×</button>` : ""}
+      ${["owner", "moderator"].includes(state.currentRole) && participant.role !== "owner" && participant.role !== "moderator" && participant.user_id !== state.user?.id ? `<button class="kick-participant" data-kick="${escapeHtml(participant.user_id)}" title="Remover participante"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>` : ""}
     </div>
   `).join("");
   holder.querySelectorAll("[data-kick]").forEach((button) => {
@@ -208,6 +260,8 @@ async function kickParticipant(userId) {
       method: "POST",
       body: JSON.stringify({ userId }),
     });
+    state.participants = state.participants.filter((participant) => participant.user_id !== userId);
+    renderParticipants(state.participants);
     toast("Participante removido.");
   } catch (error) {
     toast(error.message);
@@ -215,33 +269,141 @@ async function kickParticipant(userId) {
 }
 
 function connectSocket() {
-  if (state.socket?.readyState === WebSocket.OPEN) {
-    state.socket.send(JSON.stringify({ type: "join", roomId: state.room.id }));
+  if ([WebSocket.OPEN, WebSocket.CONNECTING].includes(state.socket?.readyState)) {
+    if (state.socket.readyState === WebSocket.OPEN) {
+      state.socket.send(JSON.stringify({ type: "join", roomId: state.room.id }));
+    }
     return;
   }
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  state.socket = new WebSocket(`${protocol}//${location.host}/ws/streams`);
-  state.socket.addEventListener("open", () => {
-    state.socket.send(JSON.stringify({ type: "join", roomId: state.room.id }));
+  const socket = new WebSocket(`${protocol}//${location.host}/ws/streams`);
+  state.socket = socket;
+  socket.addEventListener("open", () => {
+    if (!state.room) return socket.close();
+    socket.send(JSON.stringify({ type: "join", roomId: state.room.id }));
   });
-  state.socket.addEventListener("message", async (event) => {
+  socket.addEventListener("message", async (event) => {
     const message = JSON.parse(event.data);
-    if (message.type === "presence") renderParticipants(message.participants);
+    if (message.type === "presence") {
+      state.socketJoined = true;
+      state.reconnectAttempts = 0;
+      window.clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      state.broadcasterId = message.broadcasterId || null;
+      state.participants = message.participants;
+      renderParticipants(message.participants);
+      if (state.broadcasterId || state.isSharing) $("#waiting-stream").classList.add("hidden");
+      else $("#waiting-stream").classList.remove("hidden");
+      await syncPeers(message.participants);
+      if (state.isSharing && !state.broadcastAnnounced && state.socket?.readyState === WebSocket.OPEN) {
+        state.broadcastAnnounced = true;
+        state.socket.send(JSON.stringify({ type: "broadcast-start" }));
+      }
+    }
     if (message.type === "kicked" && message.targetId === state.user?.id) {
       toast("Você foi removido desta sala.");
       leaveRoom();
     }
-    if (message.type === "chat") {
-      const holder = $("#chat-messages");
-      holder.insertAdjacentHTML("beforeend", `<article class="chat-message"><strong>${escapeHtml(message.message.user_tag)}</strong><p>${escapeHtml(message.message.message)}</p></article>`);
-      holder.scrollTop = holder.scrollHeight;
+    if (message.type === "chat") appendMessage(message.message);
+    if (message.type === "broadcast-start") {
+      state.broadcasterId = message.broadcasterId;
+      if (message.broadcasterId === state.user?.id) state.broadcastAnnounced = true;
+      $("#waiting-stream").classList.add("hidden");
     }
-    if (message.type === "broadcast-start") $("#waiting-stream").classList.add("hidden");
-    if (message.type === "broadcast-stop") stopVideo();
+    if (message.type === "broadcast-stop") {
+      state.broadcasterId = null;
+      state.broadcastAnnounced = false;
+      stopVideo();
+    }
+    if (message.type === "room-ended") {
+      toast("O proprietário encerrou a sala.");
+      cleanupRoom();
+      location.assign("/comunicacao");
+    }
+    if (message.type === "error") {
+      toast(message.message);
+      if (message.message.includes("Já existe alguém transmitindo")
+        || message.message.includes("não pode transmitir")) stopScreen();
+      if (message.message.includes("sistema de transmissões foi desativado")) {
+        cleanupRoom();
+        location.assign("/comunicacao");
+      }
+      if (message.message.includes("não pode entrar nesta sala")
+        || message.message.includes("conexão com esta sala não está mais ativa")) {
+        cleanupRoom();
+        location.assign("/comunicacao");
+      }
+    }
     if (message.type === "offer") await acceptOffer(message.fromId, message.payload);
-    if (message.type === "answer") await state.peers.get(message.fromId)?.setRemoteDescription(message.payload);
-    if (message.type === "ice") await state.peers.get(message.fromId)?.addIceCandidate(message.payload).catch(() => {});
+    if (message.type === "answer") {
+      const peer = state.peers.get(message.fromId);
+      if (peer && peer.signalingState === "have-local-offer") {
+        await peer.setRemoteDescription(message.payload);
+        const pending = state.pendingIce.get(message.fromId) || [];
+        state.pendingIce.delete(message.fromId);
+        for (const candidate of pending) await peer.addIceCandidate(candidate).catch(() => {});
+      }
+    }
+    if (message.type === "ice") {
+      const peer = state.peers.get(message.fromId);
+      if (!peer) return;
+      if (!peer.remoteDescription) {
+        const queued = state.pendingIce.get(message.fromId) || [];
+        queued.push(message.payload);
+        state.pendingIce.set(message.fromId, queued);
+      } else {
+        await peer.addIceCandidate(message.payload).catch(() => {});
+      }
+    }
   });
+  socket.addEventListener("close", () => {
+    if (!state.room) return;
+    if (state.socket !== socket) return;
+    state.socket = null;
+    state.socketJoined = false;
+    state.peers.forEach((peer) => peer.close());
+    state.peers.clear();
+    state.pendingIce.clear();
+    state.remoteAudioStreams.clear();
+    document.querySelectorAll("[data-peer-audio]").forEach((audio) => audio.remove());
+    stopVideo();
+    state.broadcastAnnounced = false;
+    state.participants = state.participants.filter((participant) => participant.user_id !== state.user?.id);
+    renderParticipants(state.participants);
+    scheduleReconnect();
+  });
+}
+
+function scheduleReconnect() {
+  if (!state.room || state.reconnectTimer) return;
+  if (state.reconnectAttempts >= 5) {
+    toast("Conexão perdida. Atualize a página para tentar novamente.");
+    cleanupRoom();
+    location.assign("/comunicacao");
+    return;
+  }
+  const delay = Math.min(1000 * (2 ** state.reconnectAttempts), 15000);
+  state.reconnectAttempts += 1;
+  state.reconnectTimer = window.setTimeout(async () => {
+    state.reconnectTimer = null;
+    if (!state.room) return;
+    try {
+      const endpoint = state.adminRoom
+        ? `/api/streams/rooms/${state.room.id}/admin-join`
+        : `/api/streams/rooms/${state.room.id}/join`;
+      const joined = await api(endpoint, {
+        method: "POST",
+        body: JSON.stringify(state.room.is_private ? { code: state.room.code } : {}),
+      });
+      if (!state.room) return;
+      state.participants = joined.participants;
+      renderParticipants(joined.participants);
+      connectSocket();
+    } catch (error) {
+      toast(`Reconexão falhou: ${error.message}`);
+      scheduleReconnect();
+    }
+  }, delay);
 }
 
 async function getIceServers() {
@@ -253,21 +415,66 @@ async function getIceServers() {
 }
 
 async function createPeer(targetId) {
+  const existing = state.peers.get(targetId);
+  if (existing) return existing;
   const peer = new RTCPeerConnection({ iceServers: await getIceServers() });
+  peer.polite = String(state.user.id) > String(targetId);
+  peer.makingOffer = false;
   state.peers.set(targetId, peer);
   [state.screenStream, state.micStream].forEach((stream) => {
     stream?.getTracks().forEach((track) => peer.addTrack(track, stream));
   });
   peer.onicecandidate = ({ candidate }) => {
-    if (candidate) {
+    if (candidate && state.socket?.readyState === WebSocket.OPEN) {
       state.socket?.send(JSON.stringify({ type: "ice", targetId, payload: candidate }));
     }
   };
-  peer.ontrack = ({ streams }) => {
-    const video = $("#screen-video");
-    if (video && streams[0]) {
-      video.srcObject = streams[0];
-      $("#waiting-stream").classList.add("hidden");
+  peer.onnegotiationneeded = async () => {
+    try {
+      peer.makingOffer = true;
+      await peer.setLocalDescription();
+      if (state.socket?.readyState === WebSocket.OPEN && state.socketJoined) {
+        state.socket.send(JSON.stringify({ type: "offer", targetId, payload: peer.localDescription }));
+      }
+    } catch (error) {
+      toast(`Falha ao negociar áudio/vídeo: ${error.message}`);
+    } finally {
+      peer.makingOffer = false;
+    }
+  };
+  peer.ontrack = ({ track, streams }) => {
+    if (track.kind === "video") {
+      const video = $("#screen-video");
+      if (video && streams[0]) {
+        video.srcObject = streams[0];
+        video.muted = true;
+        $("#waiting-stream").classList.add("hidden");
+      }
+      return;
+    }
+    let audio = document.querySelector(`[data-peer-audio="${CSS.escape(targetId)}"]`);
+    if (!audio) {
+      audio = document.createElement("audio");
+      audio.autoplay = true;
+      audio.hidden = true;
+      audio.muted = !state.audioEnabled;
+      audio.dataset.peerAudio = targetId;
+      document.body.append(audio);
+    }
+    let remoteStream = state.remoteAudioStreams.get(targetId);
+    if (!remoteStream) {
+      remoteStream = new MediaStream();
+      state.remoteAudioStreams.set(targetId, remoteStream);
+    }
+    if (!remoteStream.getTracks().some((existing) => existing.id === track.id)) remoteStream.addTrack(track);
+    audio.srcObject = remoteStream;
+  };
+  peer.onconnectionstatechange = () => {
+    if (["failed", "closed"].includes(peer.connectionState)) {
+      peer.close();
+      state.peers.delete(targetId);
+      state.remoteAudioStreams.delete(targetId);
+      document.querySelector(`[data-peer-audio="${CSS.escape(targetId)}"]`)?.remove();
     }
   };
   return peer;
@@ -275,28 +482,78 @@ async function createPeer(targetId) {
 
 async function acceptOffer(fromId, payload) {
   const peer = await createPeer(fromId);
+  const collision = payload.type === "offer"
+    && (peer.makingOffer || peer.signalingState !== "stable");
+  if (collision && !peer.polite) return;
+  if (collision) await peer.setLocalDescription({ type: "rollback" });
   await peer.setRemoteDescription(payload);
-  const answer = await peer.createAnswer();
-  await peer.setLocalDescription(answer);
-  state.socket.send(JSON.stringify({ type: "answer", targetId: fromId, payload: answer }));
+  const pending = state.pendingIce.get(fromId) || [];
+  state.pendingIce.delete(fromId);
+  for (const candidate of pending) await peer.addIceCandidate(candidate).catch(() => {});
+  if (payload.type === "offer") {
+    await peer.setLocalDescription();
+    state.socket.send(JSON.stringify({ type: "answer", targetId: fromId, payload: peer.localDescription }));
+  }
+}
+
+async function syncPeers(participants) {
+  if (state.socket?.readyState !== WebSocket.OPEN) return;
+  const activeIds = new Set(participants.map((participant) => participant.user_id));
+  for (const [participantId, peer] of state.peers) {
+    if (!activeIds.has(participantId)) {
+      peer.close();
+      state.peers.delete(participantId);
+      state.pendingIce.delete(participantId);
+      document.querySelector(`[data-peer-audio="${CSS.escape(participantId)}"]`)?.remove();
+    }
+  }
+  for (const participant of participants) {
+    if (participant.user_id === state.user?.id) continue;
+    const existing = state.peers.get(participant.user_id);
+    if (existing) {
+      if (String(state.user.id) < String(participant.user_id)
+        && existing.localDescription?.type === "offer" && !existing.remoteDescription) {
+        state.socket.send(JSON.stringify({
+          type: "offer", targetId: participant.user_id, payload: existing.localDescription,
+        }));
+      }
+      continue;
+    }
+    if (String(state.user.id) < String(participant.user_id)) {
+      await createPeer(participant.user_id);
+    }
+  }
 }
 
 async function shareScreen() {
+  if (state.screenStream) {
+    stopScreen();
+    return;
+  }
   try {
-    state.screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    if (state.socket?.readyState !== WebSocket.OPEN || !state.socketJoined) {
+      throw new Error("Conexão em tempo real indisponível. Tente novamente.");
+    }
+    const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    if (state.socket?.readyState !== WebSocket.OPEN) {
+      screenStream.getTracks().forEach((track) => track.stop());
+      throw new Error("A conexão foi perdida durante a seleção da tela.");
+    }
+    state.screenStream = screenStream;
     const video = $("#screen-video");
     video.srcObject = state.screenStream;
+    video.muted = true;
+    state.isSharing = true;
+    $("#share-screen small").textContent = "Parar";
     $("#waiting-stream").classList.add("hidden");
-    state.socket?.send(JSON.stringify({ type: "broadcast-start" }));
-    state.participants.forEach(async (participant) => {
-      if (participant.user_id === state.user.id) return;
-      const peer = await createPeer(participant.user_id);
-      const offer = await peer.createOffer();
-      await peer.setLocalDescription(offer);
-      state.socket.send(JSON.stringify({ type: "offer", targetId: participant.user_id, payload: offer }));
-    });
+    state.broadcastAnnounced = true;
+    state.socket.send(JSON.stringify({ type: "broadcast-start" }));
+    for (const peer of state.peers.values()) {
+      for (const track of state.screenStream.getTracks()) peer.addTrack(track, state.screenStream);
+    }
     state.screenStream.getVideoTracks()[0]?.addEventListener("ended", stopScreen);
   } catch (error) {
+    if (state.screenStream) stopScreen();
     toast(error.name === "NotAllowedError" ? "Compartilhamento cancelado." : error.message);
   }
 }
@@ -304,11 +561,22 @@ async function shareScreen() {
 async function toggleMic() {
   if (state.micStream) {
     const track = state.micStream.getAudioTracks()[0];
-    if (track) track.enabled = !track.enabled;
+    if (track) {
+      track.enabled = !track.enabled;
+      state.muted = !track.enabled;
+      $("#toggle-mic").classList.toggle("red", state.muted);
+      $("#header-mic").classList.toggle("muted", state.muted);
+    }
     return;
   }
   try {
     state.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.muted = false;
+    $("#toggle-mic").classList.remove("red");
+    $("#header-mic").classList.remove("muted");
+    state.peers.forEach((peer) => {
+      state.micStream.getTracks().forEach((track) => peer.addTrack(track, state.micStream));
+    });
   } catch (error) {
     toast(error.message);
   }
@@ -317,9 +585,14 @@ async function toggleMic() {
 function stopScreen() {
   state.screenStream?.getTracks().forEach((track) => track.stop());
   state.screenStream = null;
+  state.isSharing = false;
+  $("#share-screen small").textContent = "Tela";
+  state.broadcastAnnounced = false;
   $("#screen-video").srcObject = null;
   $("#waiting-stream").classList.remove("hidden");
-  state.socket?.send(JSON.stringify({ type: "broadcast-stop" }));
+  if (state.socket?.readyState === WebSocket.OPEN && state.socketJoined) {
+    state.socket.send(JSON.stringify({ type: "broadcast-stop" }));
+  }
 }
 
 function stopVideo() {
@@ -327,22 +600,46 @@ function stopVideo() {
   $("#waiting-stream").classList.remove("hidden");
 }
 
+function cleanupRoom() {
+  state.room = null;
+  state.socketJoined = false;
+  window.clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  state.reconnectAttempts = 0;
+  state.socket?.close();
+  state.socket = null;
+  state.peers.forEach((peer) => peer.close());
+  state.peers.clear();
+  state.pendingIce.clear();
+  state.remoteAudioStreams.clear();
+  state.screenStream?.getTracks().forEach((track) => track.stop());
+  state.micStream?.getTracks().forEach((track) => track.stop());
+  state.screenStream = null;
+  state.micStream = null;
+  state.isSharing = false;
+  state.broadcastAnnounced = false;
+  document.querySelectorAll("[data-peer-audio]").forEach((audio) => audio.remove());
+  stopVideo();
+}
+
 async function leaveRoom() {
   if (!state.room) return;
+  let leaveError = null;
   try {
     await api(`/api/streams/rooms/${state.room.id}/leave`, {
       method: "POST",
       body: JSON.stringify({}),
     });
-  } catch {}
-  state.socket?.send(JSON.stringify({ type: "broadcast-stop" }));
-  state.socket?.close();
-  state.peers.forEach((peer) => peer.close());
-  state.peers = new Map();
-  stopScreen();
-  state.micStream?.getTracks().forEach((track) => track.stop());
-  state.room = null;
-  location.reload();
+  } catch (error) {
+    leaveError = error;
+    toast(`Não foi possível registrar sua saída: ${error.message}`);
+  }
+  if (leaveError) return;
+  if (state.socket?.readyState === WebSocket.OPEN && state.socketJoined) {
+    state.socket.send(JSON.stringify({ type: "broadcast-stop" }));
+  }
+  cleanupRoom();
+  location.assign("/comunicacao");
 }
 
 function setupEvents() {
@@ -369,6 +666,7 @@ function setupEvents() {
   });
   $("#share-screen").addEventListener("click", shareScreen);
   $("#share-screen-main").addEventListener("click", shareScreen);
+  $(".room-home").addEventListener("click", () => location.assign("/comunicacao"));
   $("#header-mic").addEventListener("click", toggleMic);
   $("#copy-room-link").addEventListener("click", async () => {
     try {
@@ -384,35 +682,41 @@ function setupEvents() {
   });
   $("#close-notice").addEventListener("click", () => $(".room-notice").remove());
   $("#toggle-mic").addEventListener("click", toggleMic);
-  $("#toggle-audio").addEventListener("click", () => {
-    const video = $("#screen-video");
-    video.muted = !video.muted;
-  });
   $("#leave-room").addEventListener("click", leaveRoom);
+  $("#toggle-audio").addEventListener("click", () => {
+    state.audioEnabled = !state.audioEnabled;
+    document.querySelectorAll("[data-peer-audio]").forEach((audio) => {
+      audio.muted = !state.audioEnabled;
+    });
+    $("#toggle-audio").classList.toggle("muted", !state.audioEnabled);
+  });
   $("#end-room").addEventListener("click", async () => {
-    if (["owner", "moderator"].includes(state.currentRole)) {
-      try {
-        await api(`/api/streams/rooms/${state.room.id}/end`, {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
-        location.reload();
-      } catch (error) {
-        toast(error.message);
-      }
-      return;
+    try {
+      await api(`/api/streams/rooms/${state.room.id}/end`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      cleanupRoom();
+      location.assign("/comunicacao");
+    } catch (error) {
+      toast(error.message);
     }
-    await leaveRoom();
   });
   $("#chat-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const input = event.currentTarget.elements.message;
     if (!input.value.trim()) return;
+    const text = input.value.trim();
     try {
-      await api(`/api/streams/rooms/${state.room.id}/messages`, {
-        method: "POST",
-        body: JSON.stringify({ message: input.value }),
-      });
+      if (state.socket?.readyState === WebSocket.OPEN && state.socketJoined) {
+        state.socket.send(JSON.stringify({ type: "chat", text }));
+      } else {
+        const result = await api(`/api/streams/rooms/${state.room.id}/messages`, {
+          method: "POST",
+          body: JSON.stringify({ message: text }),
+        });
+        appendMessage(result.message);
+      }
       input.value = "";
     } catch (error) {
       toast(error.message);
@@ -424,6 +728,9 @@ async function init() {
   setupEvents();
   await loadUser();
   await loadRooms();
+  window.setInterval(() => {
+    if (!state.room) loadRooms();
+  }, 15_000);
   const roomQuery = new URLSearchParams(location.search).get("room");
   if (roomQuery && state.user) {
     try {
@@ -433,6 +740,7 @@ async function init() {
       });
       state.room = joined.room;
       state.participants = joined.participants;
+      state.adminRoom = true;
       showRoom();
       return;
     } catch (error) {
@@ -448,6 +756,7 @@ async function init() {
       });
       state.room = joined.room;
       state.participants = joined.participants;
+      state.adminRoom = false;
       showRoom();
     } catch (error) {
       toast(error.message);

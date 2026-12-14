@@ -1391,7 +1391,7 @@ async function renderStreamAdmin() {
         <h2 class="section-title">Sistema de transmissões</h2>
         <label class="check-row"><input type="checkbox" name="enabled" ${data.settings.enabled ? "checked" : ""}> Sistema habilitado</label>
         <label class="check-row"><input type="checkbox" name="allowPrivate" ${data.settings.allow_private ? "checked" : ""}> Permitir salas privadas</label>
-        <label>Limite máximo de participantes<input name="maxParticipants" type="number" min="2" max="100" value="${data.settings.max_participants}"></label>
+        <label>Limite máximo de participantes<input name="maxParticipants" type="number" min="2" max="12" value="${data.settings.max_participants}"></label>
         <button class="button primary" type="submit">${icon("check")}Salvar configurações</button>
       </form>
       <article class="card stream-admin-list">
@@ -1403,8 +1403,9 @@ async function renderStreamAdmin() {
         </form>
         ${data.rooms.map((room) => `
           <div class="stream-admin-room">
-            <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants}</p></div>
+            <div><strong>${escapeHtml(room.name)}</strong><p>${room.status === "active" ? "Ativa" : "Encerrada"} · ${room.participant_count}/${room.max_participants} · ${escapeHtml(room.owner_tag)}</p></div>
             ${room.status === "active" ? `<div class="stream-admin-actions"><button class="button stream-admin-enter" data-room-id="${room.id}">${icon("arrow")}Entrar como admin</button><button class="button danger stream-admin-end" data-room-id="${room.id}">${icon("close")}Encerrar</button></div>` : ""}
+            ${room.status === "active" ? `<div class="stream-admin-participants"><strong>Participantes (${room.participants.length})</strong>${room.participants.map((participant) => `<div><span>${escapeHtml(participant.user_tag)}${participant.user_id === room.broadcaster_id ? " · transmitindo" : ""}</span>${participant.role !== "owner" ? `<button class="button danger stream-admin-kick" data-room-id="${escapeHtml(room.id)}" data-user-id="${escapeHtml(participant.user_id)}">Remover</button>` : ""}</div>`).join("") || '<p class="subtle-copy">Sala vazia no momento.</p>'}</div>` : ""}
           </div>`).join("") || '<p class="subtle-copy">Nenhuma sala registrada.</p>'}
       </article>
       <article class="card stream-admin-events">
@@ -1415,18 +1416,22 @@ async function renderStreamAdmin() {
   document.querySelector("#stream-settings-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    await api("/api/streams/settings", {
-      method: "PATCH",
-      body: {
-        enabled: form.elements.enabled.checked,
-        allowPrivate: form.elements.allowPrivate.checked,
-        maxParticipants: Number(form.elements.maxParticipants.value),
-      },
-    });
-    toast("Configurações de transmissão atualizadas.", "success");
+    try {
+      await api("/api/streams/settings", {
+        method: "PATCH",
+        body: {
+          enabled: form.elements.enabled.checked,
+          allowPrivate: form.elements.allowPrivate.checked,
+          maxParticipants: Number(form.elements.maxParticipants.value),
+        },
+      });
+      toast("Configurações de transmissão atualizadas.", "success");
+      await renderStreamAdmin();
+    } catch (error) {
+      toast(error.message, "error");
+    }
   });
   document.querySelector("#stream-admin-name-join")?.addEventListener("submit", async (event) => {
-    event.preventEvent?.();
     event.preventDefault();
     const name = new FormData(event.currentTarget).get("name");
     try {
@@ -1437,12 +1442,32 @@ async function renderStreamAdmin() {
     }
   });
   document.querySelectorAll(".stream-admin-enter").forEach((button) => button.addEventListener("click", async () => {
-    const joined = await api(`/api/streams/rooms/${button.dataset.roomId}/admin-join`, { method: "POST", body: {} });
-    location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
+    try {
+      const joined = await api(`/api/streams/rooms/${button.dataset.roomId}/admin-join`, { method: "POST", body: {} });
+      location.href = `/comunicacao?room=${encodeURIComponent(joined.room.id)}`;
+    } catch (error) {
+      toast(error.message, "error");
+    }
   }));
   document.querySelectorAll(".stream-admin-end").forEach((button) => button.addEventListener("click", async () => {
-    await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });
-    renderStreamAdmin();
+    try {
+      await api(`/api/streams/rooms/${button.dataset.roomId}/end`, { method: "POST", body: {} });
+      await renderStreamAdmin();
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }));
+  document.querySelectorAll(".stream-admin-kick").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api(`/api/streams/rooms/${button.dataset.roomId}/kick`, {
+        method: "POST",
+        body: { userId: button.dataset.userId },
+      });
+      toast("Participante removido da sala.", "success");
+      renderStreamAdmin();
+    } catch (error) {
+      toast(error.message, "error");
+    }
   }));
 }
 

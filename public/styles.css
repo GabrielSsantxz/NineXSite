@@ -2226,10 +2226,14 @@ tbody tr:hover { background: #ffffff03; }
 .stream-settings-card .check-row { margin: 12px 0; }
 .stream-settings-card label:not(.check-row), .modal-form label { display: grid; gap: 7px; color: #cfc9d5; font-size: 9px; }
 .stream-settings-card .button { margin-top: 14px; }
-.stream-admin-room { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid #ffffff0d; }
+.stream-admin-room { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid #ffffff0d; }
 .stream-admin-room strong { font-size: 10px; }
 .stream-admin-room p { margin: 3px 0 0; color: var(--muted); font-size: 8px; }
 .stream-admin-actions { display: flex; gap: 6px; }
+.stream-admin-participants { flex: 1 1 100%; padding: 9px; border: 1px solid #ffffff0d; border-radius: 8px; background: #0d0c10; }
+.stream-admin-participants > strong { display: block; margin-bottom: 6px; color: #cfc9d5; }
+.stream-admin-participants > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 0; color: var(--muted); font-size: 9px; }
+.stream-admin-participants .button { min-height: 25px; padding: 0 8px; font-size: 8px; }
 .stream-invite-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; padding: 10px; border: 1px solid #ffffff12; border-radius: 8px; background: #0d0c10; }
 .stream-invite-link code { overflow-wrap: anywhere; color: #d7c3e8; font-size: 9px; }
 .stream-event { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; padding: 8px 0; border-bottom: 1px solid #ffffff0d; }

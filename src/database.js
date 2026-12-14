@@ -112,7 +112,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS stream_settings (
     guild_id TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL DEFAULT 1,
-    max_participants INTEGER NOT NULL DEFAULT 25,
+    max_participants INTEGER NOT NULL DEFAULT 12,
     allow_private INTEGER NOT NULL DEFAULT 1,
     updated_by TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -123,7 +123,7 @@ db.exec(`
     name TEXT NOT NULL,
     code TEXT NOT NULL UNIQUE,
     is_private INTEGER NOT NULL DEFAULT 0,
-    max_participants INTEGER NOT NULL DEFAULT 25,
+    max_participants INTEGER NOT NULL DEFAULT 12,
     owner_id TEXT NOT NULL,
     owner_tag TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active'
