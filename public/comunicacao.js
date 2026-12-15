@@ -206,8 +206,9 @@ async function createRoom(event) {
     toast("Seu cargo não tem permissão para criar salas.");
     return;
   }
-  if (!await promptIdentity()) return;
   const form = new FormData(event.currentTarget);
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
   try {
     const created = await api("/api/streams/rooms", {
       method: "POST",
@@ -230,6 +231,8 @@ async function createRoom(event) {
     }
   } catch (error) {
     toast(error.message);
+  } finally {
+    submit.disabled = false;
   }
 }
 
