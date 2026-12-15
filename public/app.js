@@ -60,6 +60,7 @@ const navGroups = [
   { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Atendimento de denúncias", "file", "reports.manage"]] },
   { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
+  { heading: "OPERAÇÕES", links: [["operations", "Operações avançadas", "shield", "settings.manage"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
   { heading: "SISTEMA", links: [["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
 ];
@@ -84,6 +85,7 @@ const pageTitles = {
   settings: ["Segurança e acesso", "Revise o estado de autenticação, sessões e controle de permissões."],
   integration: ["Bot e comandos", "Acompanhe a conexão e os comandos disponíveis no Discord."],
   server: ["Servidor", "Resumo das configurações e atividade da comunidade."],
+  operations: ["Operações avançadas", "Watchlist, ações agendadas, notificações, auditoria e backups."],
   streams: ["Transmissões", "Entre em uma sala e compartilhe tela, áudio e mensagens em tempo real."],
   "stream-admin": ["Gerenciamento de transmissões", "Controle salas, participantes, limites e configuração do sistema."],
 };
@@ -2134,6 +2136,59 @@ async function renderServer() {
   document.querySelector("#page-content").innerHTML = `${pageHeading("server")}<div class="stats-grid"><article class="card stat-card"><div class="stat-top"><span>Membros</span><span class="stat-icon">${icon("users")}</span></div><strong class="stat-value">${formatNumber(summary.members)}</strong><div class="stat-foot">Contagem reportada pelo Discord</div></article><article class="card stat-card"><div class="stat-top"><span>Cargos staff</span><span class="stat-icon">${icon("shield")}</span></div><strong class="stat-value">${formatNumber(summary.staffRoles)}</strong><div class="stat-foot">Cargos com permissões configuradas</div></article><article class="card stat-card"><div class="stat-top"><span>Tickets abertos</span><span class="stat-icon">${icon("ticket")}</span></div><strong class="stat-value">${formatNumber(summary.openTickets)}</strong><div class="stat-foot">Atendimentos aguardando ou em andamento</div></article><article class="card stat-card"><div class="stat-top"><span>Canais</span><span class="stat-icon">${icon("server")}</span></div><strong class="stat-value">${formatNumber(summary.channels)}</strong><div class="stat-foot">Canais em cache no Discord</div></article></div><div class="admin-module-grid"><article class="card content-card"><h2 class="section-title">Servidor conectado</h2><p class="subtle-copy">${escapeHtml(summary.name)} · A NineX registra ${formatNumber(summary.auditEntries)} eventos de moderação e atividade.</p><div class="admin-health"><span class="badge ${summary.logChannelConfigured ? "green" : "amber"}">Logs ${summary.logChannelConfigured ? "configurados" : "pendentes"}</span><span class="badge ${summary.welcomeConfigured ? "green" : "amber"}">Boas-vindas ${summary.welcomeConfigured ? "ativas" : "pendentes"}</span></div></article><article class="card content-card"><h2 class="section-title">Atalhos</h2><div class="admin-quick-actions"><button class="button" data-go="channels">Gerenciar canais ${icon("arrow")}</button><button class="button" data-go="automation">Configurar automações ${icon("arrow")}</button><button class="button" data-go="admin">Voltar ao painel admin ${icon("arrow")}</button></div></article></div>`;
 }
 
+async function renderOperations() {
+  const data = await api("/api/operations");
+  const watchlist = data.watchlist.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.member_tag)}</strong><p class="subtle-copy">${escapeHtml(item.reason)}</p></div><span class="badge ${item.risk === "high" ? "red" : item.risk === "medium" ? "amber" : ""}">${escapeHtml(item.risk)}</span><button class="button small danger" data-watchlist-remove="${escapeHtml(item.member_id)}">Remover</button></div>`).join("");
+  const scheduled = data.scheduled.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.action)} · ${escapeHtml(item.target_tag)}</strong><p class="subtle-copy">${escapeHtml(item.reason)} · ${formatDate(item.execute_at)}</p></div><span class="badge ${item.status === "pending" ? "amber" : ""}">${escapeHtml(item.status)}</span>${item.status === "pending" ? `<button class="button small" data-scheduled-cancel="${item.id}">Cancelar</button>` : ""}</div>`).join("");
+  const notifications = data.notifications.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.title)}</strong><p class="subtle-copy">${escapeHtml(item.message)}</p></div><span class="badge ${item.read_at ? "" : "purple"}">${item.read_at ? "Lida" : "Nova"}</span></div>`).join("");
+  const analytics = data.analytics.map((item) => `<div class="log-line"><strong>${escapeHtml(item.action)}</strong><span>${formatNumber(item.count)}</span></div>`).join("");
+  const sessions = data.sessions.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.user_tag)}</strong><p class="subtle-copy">${escapeHtml(item.event)} · ${escapeHtml(item.ip_address || "IP não informado")}</p></div><time>${formatDate(item.created_at)}</time></div>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("operations")}
+    <div class="admin-module-grid">
+      <article class="card content-card"><h2>Watchlist</h2><p class="section-caption">Monitore membros de risco e registre o motivo.</p><form id="watchlist-form" class="settings-form"><div class="field"><label>ID do membro</label><input class="input" name="memberId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="memberTag" maxlength="100" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div><div class="field"><label>Risco</label><select class="select" name="risk"><option value="low">Baixo</option><option value="medium" selected>Médio</option><option value="high">Alto</option></select></div><button class="button primary" type="submit">Adicionar à watchlist</button></form><div class="admin-channel-list">${watchlist || emptyState("Lista vazia", "Nenhum membro está sendo monitorado.", "shield")}</div></article>
+      <article class="card content-card"><h2>Ações agendadas</h2><p class="section-caption">Programe ban, kick, timeout ou advertência.</p><form id="scheduled-form" class="settings-form"><div class="field"><label>ID do membro</label><input class="input" name="targetId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="targetTag" maxlength="100" required></div><div class="field"><label>Ação</label><select class="select" name="action"><option value="warn">Advertir</option><option value="timeout">Timeout</option><option value="kick">Expulsar</option><option value="ban">Banir</option><option value="untimeout">Remover timeout</option><option value="unban">Desbanir</option></select></div><div class="field"><label>Duração do timeout (minutos)</label><input class="input" name="durationMs" type="number" min="1" max="40320"></div><div class="field"><label>Executar em</label><input class="input" name="executeAt" type="datetime-local" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div><button class="button primary" type="submit">Agendar ação</button></form><div class="admin-channel-list">${scheduled || emptyState("Sem agendamentos", "Nenhuma ação está programada.", "clock")}</div></article>
+      <article class="card content-card"><h2>Notificações internas</h2><div class="admin-channel-list">${notifications || emptyState("Sem notificações", "Tudo está atualizado.", "bell")}</div><button class="button" id="notifications-read">Marcar todas como lidas</button></article>
+      <article class="card content-card"><h2>Analytics (30 dias)</h2><div class="admin-channel-list">${analytics || emptyState("Sem dados", "Nenhuma ação registrada.", "chart")}</div><a class="button" href="/api/operations/backup" target="_blank" rel="noopener noreferrer">Exportar backup JSON</a></article>
+      <article class="card content-card"><h2>Auditoria de sessões</h2><div class="admin-channel-list">${sessions || emptyState("Sem acessos", "Nenhum evento de sessão registrado.", "shield")}</div></article>
+    </div>`;
+  document.querySelector("#watchlist-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/api/operations/watchlist", { method: "POST", body: JSON.stringify({
+        memberId: form.get("memberId"), memberTag: form.get("memberTag"),
+        reason: form.get("reason"), risk: form.get("risk"),
+      }) });
+      toast("Watchlist atualizada."); renderOperations();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelector("#scheduled-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const action = form.get("action");
+      await api("/api/operations/scheduled", { method: "POST", body: JSON.stringify({
+        targetId: form.get("targetId"), targetTag: form.get("targetTag"), action,
+        reason: form.get("reason"), executeAt: form.get("executeAt"),
+        durationMs: action === "timeout" ? Number(form.get("durationMs")) * 60_000 : null,
+      }) });
+      toast("Ação agendada."); renderOperations();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelectorAll("[data-watchlist-remove]").forEach((button) => button.addEventListener("click", async () => {
+    await api(`/api/operations/watchlist/${button.dataset.watchlistRemove}`, { method: "DELETE" });
+    renderOperations();
+  }));
+  document.querySelectorAll("[data-scheduled-cancel]").forEach((button) => button.addEventListener("click", async () => {
+    await api(`/api/operations/scheduled/${button.dataset.scheduledCancel}`, { method: "DELETE" });
+    renderOperations();
+  }));
+  document.querySelector("#notifications-read").addEventListener("click", async () => {
+    await api("/api/operations/notifications/read", { method: "POST" });
+    renderOperations();
+  });
+}
+
 function showPermissionDenied() {
   document.querySelector("#page-content").innerHTML = `${pageHeading(state.page)}<article class="card permission-denied"><span class="empty-symbol">${icon("shield")}</span><h2 class="section-title">Acesso não autorizado</h2><p class="subtle-copy">Seu cargo atual não tem permissão para visualizar esta área. As permissões são verificadas no servidor.</p></article>`;
 }
@@ -2162,6 +2217,7 @@ async function renderPage() {
     else if (page === "settings") await renderSettings();
     else if (page === "integration") await renderIntegration();
     else if (page === "server") await renderServer();
+    else if (page === "operations") await renderOperations();
     else if (page === "streams") await renderStreams();
     else if (page === "stream-admin") await renderStreamAdmin();
   } catch (error) {

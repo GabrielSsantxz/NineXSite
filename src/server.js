@@ -905,6 +905,11 @@ app.get("/api/me", authenticateGuildMember(), (req, res) => {
     req.session.csrf = crypto.randomBytes(32).toString("base64url");
     markSessionDirty(req);
   }
+  db.prepare(`
+    INSERT INTO session_audit (guild_id, user_id, user_tag, event, ip_address, user_agent)
+    VALUES (?, ?, ?, 'session_check', ?, ?)
+  `).run(req.streamUser.guild.id, req.streamUser.user.id, req.streamUser.user.tag,
+    req.ip, req.get("user-agent") || "");
   res.json({
     user: {
       id: req.streamUser.user.id,
@@ -2051,6 +2056,109 @@ app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) 
     upcomingStreamSchedules: db.prepare("SELECT COUNT(*) AS count FROM stream_schedules WHERE guild_id = ? AND status = 'pending'").get(guildId).count,
     auditEntries: moderationCount + activityCount,
     channels: req.staff.guild.channels.cache.size,
+  });
+
+  app.get("/api/operations", authenticateStaff("settings.manage"), (req, res) => {
+    const guildId = req.staff.guild.id;
+    const watchlist = db.prepare(`
+      SELECT member_id, member_tag, reason, risk, created_by, created_at
+      FROM member_watchlist WHERE guild_id = ? ORDER BY created_at DESC
+    `).all(guildId);
+    const scheduled = db.prepare(`
+      SELECT id, target_id, target_tag, action, reason, duration_ms, execute_at,
+        created_by, status, created_at, executed_at, error
+      FROM scheduled_moderation WHERE guild_id = ? ORDER BY execute_at DESC LIMIT 100
+    `).all(guildId);
+    const notifications = db.prepare(`
+      SELECT id, title, message, type, read_at, created_at
+      FROM internal_notifications WHERE guild_id = ? AND recipient_id = ?
+      ORDER BY created_at DESC LIMIT 100
+    `).all(guildId, req.staff.user.id);
+    const sessions = db.prepare(`
+      SELECT id, user_tag, event, ip_address, user_agent, created_at
+      FROM session_audit WHERE guild_id = ? ORDER BY created_at DESC LIMIT 100
+    `).all(guildId);
+    const analytics = db.prepare(`
+      SELECT action, COUNT(*) AS count FROM moderation_actions
+      WHERE guild_id = ? AND created_at >= datetime('now', '-30 days')
+      GROUP BY action ORDER BY count DESC
+    `).all(guildId);
+    res.json({ watchlist, scheduled, notifications, sessions, analytics });
+  });
+
+  app.post("/api/operations/watchlist", mutating, authenticateStaff("settings.manage"), (req, res) => {
+    const { memberId, memberTag, reason, risk = "medium" } = req.body;
+    if (!/^\d{17,20}$/.test(memberId) || typeof memberTag !== "string"
+      || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 1000
+      || !["low", "medium", "high"].includes(risk)) {
+      return res.status(400).json({ error: "Informe membro, motivo e nível de risco válidos." });
+    }
+    db.prepare(`
+      INSERT INTO member_watchlist (guild_id, member_id, member_tag, reason, risk, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(guild_id, member_id) DO UPDATE SET
+        member_tag = excluded.member_tag, reason = excluded.reason, risk = excluded.risk,
+        created_by = excluded.created_by, created_at = datetime('now')
+    `).run(req.staff.guild.id, memberId, memberTag.trim(), reason.trim(), risk, req.staff.user.id);
+    res.json({ ok: true });
+  });
+
+  app.delete("/api/operations/watchlist/:memberId", mutating, authenticateStaff("settings.manage"), (req, res) => {
+    db.prepare("DELETE FROM member_watchlist WHERE guild_id = ? AND member_id = ?")
+      .run(req.staff.guild.id, req.params.memberId);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/operations/scheduled", mutating, authenticateStaff("settings.manage"), (req, res) => {
+    const { targetId, targetTag, action, reason, executeAt, durationMs } = req.body;
+    const executeTime = new Date(executeAt);
+    if (!/^\d{17,20}$/.test(targetId) || typeof targetTag !== "string"
+      || !["ban", "kick", "timeout", "warn", "unban", "untimeout"].includes(action)
+      || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 1000
+      || Number.isNaN(executeTime.getTime()) || executeTime.getTime() <= Date.now()) {
+      return res.status(400).json({ error: "Informe uma ação programada válida e um horário futuro." });
+    }
+    if (action === "timeout" && (!Number.isInteger(durationMs) || durationMs < 60_000 || durationMs > 40320 * 60_000)) {
+      return res.status(400).json({ error: "A duração do timeout é inválida." });
+    }
+    db.prepare(`
+      INSERT INTO scheduled_moderation
+        (guild_id, target_id, target_tag, action, reason, duration_ms, execute_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(req.staff.guild.id, targetId, targetTag.trim(), action, reason.trim(),
+      action === "timeout" ? durationMs : null, executeTime.toISOString(), req.staff.user.id);
+    res.status(201).json({ ok: true });
+  });
+
+  app.delete("/api/operations/scheduled/:id", mutating, authenticateStaff("settings.manage"), (req, res) => {
+    const result = db.prepare(`
+      UPDATE scheduled_moderation SET status = 'cancelled'
+      WHERE id = ? AND guild_id = ? AND status = 'pending'
+    `).run(req.params.id, req.staff.guild.id);
+    if (!result.changes) return res.status(404).json({ error: "Agendamento não encontrado." });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/operations/notifications/read", mutating, authenticateStaff("settings.manage"), (req, res) => {
+    db.prepare(`
+      UPDATE internal_notifications SET read_at = datetime('now')
+      WHERE guild_id = ? AND recipient_id = ? AND read_at IS NULL
+    `).run(req.staff.guild.id, req.staff.user.id);
+    res.json({ ok: true });
+  });
+
+  app.get("/api/operations/backup", authenticateStaff("settings.manage"), (req, res) => {
+    const guildId = req.staff.guild.id;
+    const tables = [
+      "moderation_actions", "activity_events", "member_notes", "tickets", "ticket_messages",
+      "ticket_notes", "moderation_appeals", "member_reports", "member_report_messages",
+      "guild_settings", "role_permissions", "scheduled_moderation", "member_watchlist",
+      "internal_notifications", "session_audit",
+    ];
+    const backup = {};
+    for (const table of tables) backup[table] = db.prepare(`SELECT * FROM ${table} WHERE guild_id = ?`).all(guildId);
+    res.setHeader("Content-Disposition", `attachment; filename="ninex-${guildId}-${Date.now()}.json"`);
+    res.json({ exportedAt: new Date().toISOString(), guildId, data: backup });
   });
 });
 

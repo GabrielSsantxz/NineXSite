@@ -1,5 +1,7 @@
 const {
   SlashCommandBuilder,
+  ContextMenuCommandBuilder,
+  ApplicationCommandType,
   EmbedBuilder,
   AuditLogEvent,
   PermissionFlagsBits,
@@ -69,6 +71,17 @@ const commands = [
   new SlashCommandBuilder().setName("report").setDescription("Abre o formulário privado para denunciar um ocorrido"),
   new SlashCommandBuilder().setName("ticket").setDescription("Abre o portal web privado de atendimento"),
   new SlashCommandBuilder().setName("ticket-portal").setDescription("Abre o portal web privado de atendimento"),
+  new SlashCommandBuilder().setName("help").setDescription("Lista os comandos disponíveis"),
+  new SlashCommandBuilder().setName("status").setDescription("Mostra o estado do bot e do banco"),
+  new SlashCommandBuilder().setName("sync").setDescription("Sincroniza membros e cargos"),
+  new SlashCommandBuilder().setName("setup").setDescription("Mostra o checklist de configuração"),
+  new SlashCommandBuilder().setName("dashboard").setDescription("Abre o painel administrativo"),
+  new SlashCommandBuilder().setName("ping").setDescription("Mostra a latência do bot"),
+  new ContextMenuCommandBuilder().setName("Perfil do membro").setType(ApplicationCommandType.User),
+  new ContextMenuCommandBuilder().setName("Histórico do membro").setType(ApplicationCommandType.User),
+  new ContextMenuCommandBuilder().setName("Advertir membro").setType(ApplicationCommandType.User),
+  new ContextMenuCommandBuilder().setName("Timeout membro").setType(ApplicationCommandType.User),
+  new ContextMenuCommandBuilder().setName("Reportar mensagem").setType(ApplicationCommandType.Message),
 ].map((command) => command.toJSON());
 
 function portalLinkComponentsV2({ title, description, buttonLabel, url }) {
@@ -335,6 +348,43 @@ async function restoreRaidLockdown(guild, db) {
   if (Number.isInteger(level)) {
     await guild.edit({ verificationLevel: level, reason: "Fim da contenção temporária NineX anti-raid" });
   }
+
+  async function processScheduledModeration(guild, db) {
+    const rows = db.prepare(`
+      SELECT * FROM scheduled_moderation
+      WHERE guild_id = ? AND status = 'pending' AND execute_at <= datetime('now')
+      ORDER BY execute_at LIMIT 20
+    `).all(guild.id);
+    const actor = guild.members.me || await guild.members.fetchMe();
+    const actorAccess = { rank: Number.MAX_SAFE_INTEGER, can: () => true };
+    for (const row of rows) {
+      try {
+        await applyModeration({
+          guild,
+          actor,
+          actorAccess,
+          action: row.action,
+          targetId: row.target_id,
+          reason: row.reason,
+          durationMs: row.duration_ms || undefined,
+        });
+        db.prepare(`
+          UPDATE scheduled_moderation SET status = 'done', executed_at = datetime('now')
+          WHERE id = ? AND status = 'pending'
+        `).run(row.id);
+      } catch (error) {
+        db.prepare(`
+          UPDATE scheduled_moderation SET status = 'failed', executed_at = datetime('now'), error = ?
+          WHERE id = ? AND status = 'pending'
+        `).run(error.message, row.id);
+        db.prepare(`
+          INSERT INTO internal_notifications (guild_id, recipient_id, title, message, type)
+          VALUES (?, ?, 'Ação agendada falhou', ?, 'error')
+        `).run(guild.id, row.created_by,
+          `A ação ${row.action} para ${row.target_tag} não pôde ser executada: ${error.message}`);
+      }
+    }
+  }
   saveSettings(db, guild.id, [["raid_restore_at", ""], ["raid_restore_level", ""]]);
   recordGatewayActivity({
     guildId: guild.id,
@@ -469,6 +519,7 @@ async function startBot(client, { events, db }) {
     try {
       await processScheduledAnnouncements(client, db, guild, events);
       await processScheduledStreamRooms(db, guild, events);
+      await processScheduledModeration(guild, db);
       await restoreRaidLockdown(guild, db);
     } catch (error) {
       console.error("Falha ao processar tarefas agendadas do bot:", error);
@@ -574,6 +625,30 @@ async function startBot(client, { events, db }) {
     void applyMessageProtections(message, db, events, messageTimes, repeatedMessages, moderationInFlight)
       .catch((error) => console.error(`Falha na automação anti-spam para ${message.author.id}:`, error));
   });
+  client.on("messageUpdate", (before, after) => {
+    if (!after.guild || after.author?.bot || after.guild.id !== process.env.DISCORD_GUILD_ID) return;
+    recordGatewayActivity({
+      guildId: after.guild.id,
+      actorId: after.author?.id || "SYSTEM",
+      actorTag: after.author?.tag || "Discord",
+      targetId: after.channel.id,
+      targetTag: `Mensagem ${after.id}`,
+      action: "message_edit",
+      reason: `Mensagem editada: ${before.content?.slice(0, 500) || ""} → ${after.content?.slice(0, 500) || ""}`,
+    });
+  });
+  client.on("messageDelete", (message) => {
+    if (!message.guild || message.author?.bot || message.guild.id !== process.env.DISCORD_GUILD_ID) return;
+    recordGatewayActivity({
+      guildId: message.guild.id,
+      actorId: message.author?.id || "SYSTEM",
+      actorTag: message.author?.tag || "Discord",
+      targetId: message.channel.id,
+      targetTag: `Mensagem ${message.id}`,
+      action: "message_delete",
+      reason: `Mensagem apagada: ${message.content?.slice(0, 1000) || ""}`,
+    });
+  });
   setInterval(() => {
     const cutoff = Date.now() - 60_000;
     for (const [key, timestamps] of messageTimes) {
@@ -644,6 +719,59 @@ async function startBot(client, { events, db }) {
         ephemeral: interaction.inGuild(),
       });
     }
+    if (interaction.isUserContextMenuCommand()) {
+      await interaction.deferReply();
+      const target = interaction.targetUser;
+      const command = interaction.commandName;
+      if (command === "Perfil do membro") {
+        const member = await interaction.guild.members.fetch(target.id).catch(() => null);
+        if (!member) return interaction.editReply("Membro não encontrado.");
+        const embed = new EmbedBuilder().setColor(0x8b5cf6)
+          .setTitle(member.user.globalName || member.user.username)
+          .setThumbnail(member.user.displayAvatarURL({ size: 128 }))
+          .addFields(
+            { name: "ID", value: member.id, inline: true },
+            { name: "Conta criada", value: `<t:${Math.floor(member.user.createdTimestamp / 1000)}:D>`, inline: true },
+            { name: "Entrou", value: member.joinedTimestamp ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:R>` : "—", inline: true },
+          );
+        return interaction.editReply({ embeds: [embed] });
+      }
+      if (command === "Histórico do membro") {
+        const rows = db.prepare(`
+          SELECT id, action, reason, created_at FROM moderation_actions
+          WHERE guild_id = ? AND target_id = ? ORDER BY id DESC LIMIT 10
+        `).all(interaction.guildId, target.id);
+        return interaction.editReply(rows.length
+          ? rows.map((row) => `**#${row.id} · ${row.action}** — ${row.reason.slice(0, 140)}`).join("\n")
+          : "Nenhum registro encontrado.");
+      }
+      if (command === "Advertir membro" || command === "Timeout membro") {
+        const actor = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
+        const access = getActorAccess(actor, db, interaction.guildId);
+        const permission = command === "Advertir membro" ? "moderation.warn" : "moderation.timeout";
+        if (!access.can(permission)) return interaction.editReply("Seu cargo não tem permissão para esta ação.");
+        const action = command === "Advertir membro" ? "warn" : "timeout";
+        const result = await applyModeration({
+          guild: interaction.guild,
+          actor,
+          actorAccess: access,
+          action,
+          targetId: target.id,
+          reason: `Ação via menu contextual de ${interaction.user.tag}`,
+          durationMs: action === "timeout" ? 5 * 60_000 : undefined,
+        });
+        return interaction.editReply(`${action === "warn" ? "Advertência registrada" : "Timeout aplicado"} · registro #${result.id}.`);
+      }
+    }
+    if (interaction.isMessageContextMenuCommand()) {
+      await interaction.deferReply();
+      if (interaction.commandName === "Reportar mensagem") {
+        const url = process.env.PUBLIC_URL
+          ? new URL(`/report?message=${interaction.targetMessage.id}`, process.env.PUBLIC_URL).toString()
+          : "URL do site não configurada.";
+        return interaction.editReply(`Use o formulário seguro para reportar esta mensagem: ${url}`);
+      }
+    }
     if (interaction.guildId !== process.env.DISCORD_GUILD_ID) return;
     if (!interaction.isChatInputCommand()) return;
     try {
@@ -673,6 +801,12 @@ async function startBot(client, { events, db }) {
         staff: "staff.read",
         ticket: null,
         "ticket-portal": null,
+        help: null,
+        status: null,
+        sync: "settings.manage",
+        setup: null,
+        dashboard: null,
+        ping: null,
         appeal: null,
         report: null,
       }[command];
@@ -687,6 +821,34 @@ async function startBot(client, { events, db }) {
           buttonLabel: "Abrir apelação",
           path: "/appeal",
         }));
+      }
+
+      if (command === "help") {
+        return interaction.editReply("Comandos: /help · /status · /sync · /setup · /dashboard · /ping · /appeal · /report · /ticket · /ban · /kick · /timeout · /warn · /history · /userinfo · /staff");
+      }
+
+      if (command === "status") {
+        const latency = client.ws.ping;
+        return interaction.editReply(`Bot: ${client.isReady() ? "online" : "offline"} · Latência: ${latency} ms · Banco: conectado.`);
+      }
+
+      if (command === "ping") {
+        return interaction.editReply(`Pong! Latência: ${client.ws.ping} ms.`);
+      }
+
+      if (command === "dashboard") {
+        const url = process.env.PUBLIC_URL ? new URL("/", process.env.PUBLIC_URL).toString() : "URL do site não configurada.";
+        return interaction.editReply(`Painel administrativo: ${url}`);
+      }
+
+      if (command === "setup") {
+        return interaction.editReply("Checklist: configure OAuth, SESSION_SECRET, PUBLIC_URL, cargo owner, canais de logs e permissões dos cargos.");
+      }
+
+      if (command === "sync") {
+        await guild.members.fetch({ withPresences: true });
+        events.emit("update", { type: "presence", action: "sync" });
+        return interaction.editReply("Membros, presenças e cargos sincronizados.");
       }
 
       if (command === "report") {

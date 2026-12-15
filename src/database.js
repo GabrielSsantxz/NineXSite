@@ -354,6 +354,57 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS stream_schedules_due
     ON stream_schedules(guild_id, status, starts_at);
+  CREATE TABLE IF NOT EXISTS member_watchlist (
+    guild_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    member_tag TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    risk TEXT NOT NULL DEFAULT 'medium' CHECK(risk IN ('low', 'medium', 'high')),
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(guild_id, member_id)
+  );
+  CREATE TABLE IF NOT EXISTS scheduled_moderation (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_tag TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('ban', 'kick', 'timeout', 'warn', 'unban', 'untimeout')),
+    reason TEXT NOT NULL,
+    duration_ms INTEGER,
+    execute_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'done', 'cancelled', 'failed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    executed_at TEXT,
+    error TEXT
+  );
+  CREATE INDEX IF NOT EXISTS scheduled_moderation_due
+    ON scheduled_moderation(guild_id, status, execute_at);
+  CREATE TABLE IF NOT EXISTS internal_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    recipient_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'info',
+    read_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS internal_notifications_recipient
+    ON internal_notifications(guild_id, recipient_id, read_at, created_at DESC);
+  CREATE TABLE IF NOT EXISTS session_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_tag TEXT NOT NULL,
+    event TEXT NOT NULL,
+    ip_address TEXT,
+    user_agent TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS session_audit_user
+    ON session_audit(guild_id, user_id, created_at DESC);
 `);
 
 for (const [table, column, definition] of [
