@@ -77,6 +77,17 @@ const commands = [
   new SlashCommandBuilder().setName("setup").setDescription("Mostra o checklist de configuração"),
   new SlashCommandBuilder().setName("dashboard").setDescription("Abre o painel administrativo"),
   new SlashCommandBuilder().setName("ping").setDescription("Mostra a latência do bot"),
+  new SlashCommandBuilder().setName("risk").setDescription("Calcula o Risk Score de um membro")
+    .addUserOption((option) => option.setName("membro").setDescription("Membro").setRequired(true)),
+  new SlashCommandBuilder().setName("assist").setDescription("Gera uma sugestão de moderação")
+    .addStringOption((option) => option.setName("contexto").setDescription("Contexto do caso").setRequired(true).setMaxLength(4000)),
+  new SlashCommandBuilder().setName("workflow").setDescription("Mostra workflows ativos"),
+  new SlashCommandBuilder().setName("incident").setDescription("Registra um incidente")
+    .addStringOption((option) => option.setName("titulo").setDescription("Título").setRequired(true).setMaxLength(120))
+    .addStringOption((option) => option.setName("detalhes").setDescription("Detalhes").setRequired(true).setMaxLength(1000)),
+  new SlashCommandBuilder().setName("reputation").setDescription("Consulta reputação de um membro")
+    .addUserOption((option) => option.setName("membro").setDescription("Membro").setRequired(true)),
+  new SlashCommandBuilder().setName("public-status").setDescription("Consulta o status público"),
   new ContextMenuCommandBuilder().setName("Perfil do membro").setType(ApplicationCommandType.User),
   new ContextMenuCommandBuilder().setName("Histórico do membro").setType(ApplicationCommandType.User),
   new ContextMenuCommandBuilder().setName("Advertir membro").setType(ApplicationCommandType.User),
@@ -341,15 +352,7 @@ async function applyMessageProtections(message, db, events, messageTimes, repeat
   }
 }
 
-async function restoreRaidLockdown(guild, db) {
-  const restoreAt = Number(getSetting(db, guild.id, "raid_restore_at"));
-  if (!restoreAt || restoreAt > Date.now()) return;
-  const level = Number(getSetting(db, guild.id, "raid_restore_level"));
-  if (Number.isInteger(level)) {
-    await guild.edit({ verificationLevel: level, reason: "Fim da contenção temporária NineX anti-raid" });
-  }
-
-  async function processScheduledModeration(guild, db) {
+async function processScheduledModeration(guild, db) {
     const rows = db.prepare(`
       SELECT * FROM scheduled_moderation
       WHERE guild_id = ? AND status = 'pending' AND execute_at <= datetime('now')
@@ -382,6 +385,14 @@ async function restoreRaidLockdown(guild, db) {
           VALUES (?, ?, 'Ação agendada falhou', ?, 'error')
         `).run(guild.id, row.created_by,
           `A ação ${row.action} para ${row.target_tag} não pôde ser executada: ${error.message}`);
+}
+
+async function restoreRaidLockdown(guild, db) {
+      const restoreAt = Number(getSetting(db, guild.id, "raid_restore_at"));
+      if (!restoreAt || restoreAt > Date.now()) return;
+      const level = Number(getSetting(db, guild.id, "raid_restore_level"));
+      if (Number.isInteger(level)) {
+        await guild.edit({ verificationLevel: level, reason: "Fim da contenção temporária NineX anti-raid" });
       }
     }
   }
@@ -807,6 +818,12 @@ async function startBot(client, { events, db }) {
         setup: null,
         dashboard: null,
         ping: null,
+        risk: "settings.manage",
+        assist: "settings.manage",
+        workflow: "settings.manage",
+        incident: "settings.manage",
+        reputation: "members.read",
+        "public-status": null,
         appeal: null,
         report: null,
       }[command];
@@ -834,6 +851,53 @@ async function startBot(client, { events, db }) {
 
       if (command === "ping") {
         return interaction.editReply(`Pong! Latência: ${client.ws.ping} ms.`);
+      }
+
+      if (command === "risk") {
+        const target = interaction.options.getUser("membro", true);
+        const actions = db.prepare(`
+          SELECT action FROM moderation_actions
+          WHERE guild_id = ? AND target_id = ? AND created_at >= datetime('now', '-90 days')
+        `).all(guild.id, target.id);
+        const score = Math.min(100, actions.reduce((sum, row) =>
+          sum + ({ ban: 35, kick: 20, timeout: 12, warn: 8 }[row.action] || 0), 0));
+        return interaction.editReply(`Risk Score de ${target.tag}: ${score}/100 · ${score >= 70 ? "crítico" : score >= 45 ? "alto" : score >= 20 ? "médio" : "baixo"}.`);
+      }
+
+      if (command === "assist") {
+        const input = interaction.options.getString("contexto", true);
+        return interaction.editReply(`Resumo sugerido: ${input.slice(0, 700)}\nPróximo passo: revisar evidências e escolher a ação proporcional.`);
+      }
+
+      if (command === "workflow") {
+        const rows = db.prepare("SELECT name, trigger_action, trigger_count, target_action FROM moderation_workflows WHERE guild_id = ? AND enabled = 1")
+          .all(guild.id);
+        return interaction.editReply(rows.length
+          ? rows.map((row) => `**${row.name}** · ${row.trigger_action} ×${row.trigger_count} → ${row.target_action}`).join("\n")
+          : "Nenhum workflow ativo.");
+      }
+
+      if (command === "incident") {
+        db.prepare(`
+          INSERT INTO incident_events (guild_id, severity, title, details, created_by)
+          VALUES (?, 'high', ?, ?, ?)
+        `).run(guild.id, interaction.options.getString("titulo", true),
+          interaction.options.getString("detalhes", true), interaction.user.id);
+        return interaction.editReply("Incidente registrado e disponível no painel.");
+      }
+
+      if (command === "reputation") {
+        const target = interaction.options.getUser("membro", true);
+        const row = db.prepare("SELECT score, samples FROM reputation WHERE guild_id = ? AND subject_id = ? AND kind = 'member'")
+          .get(guild.id, target.id);
+        return interaction.editReply(row
+          ? `Reputação de ${target.tag}: ${row.score}/100 · ${row.samples} avaliações.`
+          : `Ainda não há reputação registrada para ${target.tag}.`);
+      }
+
+      if (command === "public-status") {
+        const row = db.prepare("SELECT status, message FROM public_status WHERE guild_id = ?").get(guild.id);
+        return interaction.editReply(`Status público: ${row?.status || "operational"}${row?.message ? ` · ${row.message}` : ""}`);
       }
 
       if (command === "dashboard") {

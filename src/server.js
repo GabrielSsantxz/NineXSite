@@ -2162,6 +2162,148 @@ app.get("/api/operations", authenticateStaff("settings.manage"), (req, res) => {
     res.json({ exportedAt: new Date().toISOString(), guildId, data: backup });
   });
 
+app.get("/api/innovation", authenticateStaff("settings.manage"), (req, res) => {
+  const guildId = req.staff.guild.id;
+  const risks = db.prepare("SELECT * FROM member_risk WHERE guild_id = ? ORDER BY score DESC LIMIT 50").all(guildId);
+  const workflows = db.prepare("SELECT * FROM moderation_workflows WHERE guild_id = ? ORDER BY id DESC").all(guildId);
+  const approvals = db.prepare("SELECT * FROM approval_requests WHERE guild_id = ? ORDER BY id DESC LIMIT 50").all(guildId);
+  const incidents = db.prepare("SELECT * FROM incident_events WHERE guild_id = ? ORDER BY id DESC LIMIT 50").all(guildId);
+  const reputation = db.prepare("SELECT * FROM reputation WHERE guild_id = ? ORDER BY score DESC LIMIT 50").all(guildId);
+  const status = db.prepare("SELECT * FROM public_status WHERE guild_id = ?").get(guildId);
+  res.json({ risks, workflows, approvals, incidents, reputation, status: status || { status: "operational", message: "" } });
+});
+
+app.post("/api/innovation/risk/:memberId", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const memberId = req.params.memberId;
+  const member = req.staff.guild.members.cache.get(memberId);
+  const actions = db.prepare(`
+    SELECT action, created_at FROM moderation_actions
+    WHERE guild_id = ? AND target_id = ? AND created_at >= datetime('now', '-90 days')
+  `).all(req.staff.guild.id, memberId);
+  const score = Math.min(100, actions.reduce((total, row) =>
+    total + ({ ban: 35, kick: 20, timeout: 12, warn: 8 }[row.action] || 0), 0));
+  const level = score >= 70 ? "critical" : score >= 45 ? "high" : score >= 20 ? "medium" : "low";
+  const reasons = actions.map((row) => row.action);
+  db.prepare(`
+    INSERT INTO member_risk (guild_id, member_id, member_tag, score, level, reasons)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, member_id) DO UPDATE SET
+      member_tag = excluded.member_tag, score = excluded.score, level = excluded.level,
+      reasons = excluded.reasons, updated_at = datetime('now')
+  `).run(req.staff.guild.id, memberId, member?.user.tag || memberId, score, level, JSON.stringify(reasons));
+  db.prepare(`
+    INSERT INTO behavior_timeline (guild_id, member_id, event, details, risk_delta)
+    VALUES (?, ?, 'risk_calculated', ?, ?)
+  `).run(req.staff.guild.id, memberId, `Risco recalculado: ${level}`, score);
+  res.json({ memberId, score, level, reasons });
+});
+
+app.post("/api/innovation/workflow", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const { name, triggerAction, triggerCount, triggerDays, targetAction, durationMs } = req.body;
+  if (typeof name !== "string" || !name.trim() || !["warn", "timeout", "kick", "ban"].includes(triggerAction)
+    || !["warn", "timeout", "kick", "ban"].includes(targetAction)
+    || !Number.isInteger(triggerCount) || triggerCount < 1 || triggerCount > 20
+    || !Number.isInteger(triggerDays) || triggerDays < 1 || triggerDays > 365) {
+    return res.status(400).json({ error: "Workflow inválido." });
+  }
+  db.prepare(`
+    INSERT INTO moderation_workflows
+      (guild_id, name, trigger_action, trigger_count, trigger_days, target_action, duration_ms, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.staff.guild.id, name.trim(), triggerAction, triggerCount, triggerDays,
+    targetAction, targetAction === "timeout" ? durationMs : null, req.staff.user.id);
+  res.status(201).json({ ok: true });
+});
+
+app.post("/api/innovation/approval", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const { targetId, targetTag, action, reason } = req.body;
+  if (!/^\d{17,20}$/.test(targetId) || typeof targetTag !== "string"
+    || !["ban", "kick", "timeout", "warn"].includes(action)
+    || typeof reason !== "string" || reason.trim().length < 3) {
+    return res.status(400).json({ error: "Solicitação de aprovação inválida." });
+  }
+  db.prepare(`
+    INSERT INTO approval_requests
+      (guild_id, requester_id, requester_tag, target_id, target_tag, action, reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(req.staff.guild.id, req.staff.user.id, req.staff.user.tag,
+    targetId, targetTag.trim(), action, reason.trim());
+  res.status(201).json({ ok: true });
+});
+
+app.post("/api/innovation/approval/:id", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const decision = req.body.decision;
+  if (!["approved", "rejected"].includes(decision)) return res.status(400).json({ error: "Decisão inválida." });
+  const request = db.prepare(`
+    SELECT * FROM approval_requests WHERE id = ? AND guild_id = ? AND status = 'pending'
+  `).get(req.params.id, req.staff.guild.id);
+  if (!request) return res.status(404).json({ error: "Solicitação não encontrada." });
+  if (decision === "approved") {
+    await applyModeration({
+      guild: req.staff.guild,
+      actor: req.staff.member,
+      actorAccess: req.staff.access,
+      action: request.action,
+      targetId: request.target_id,
+      reason: request.reason,
+    });
+  }
+  const result = db.prepare(`
+    UPDATE approval_requests SET status = ?, approver_id = ?, approver_tag = ?, resolved_at = datetime('now')
+    WHERE id = ? AND guild_id = ? AND status = 'pending'
+  `).run(decision, req.staff.user.id, req.staff.user.tag, req.params.id, req.staff.guild.id);
+  if (!result.changes) return res.status(404).json({ error: "Solicitação não encontrada." });
+  res.json({ ok: true });
+}));
+
+app.post("/api/innovation/incident", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const { severity = "medium", title, details } = req.body;
+  if (!["low", "medium", "high", "critical"].includes(severity)
+    || typeof title !== "string" || title.trim().length < 3
+    || typeof details !== "string" || details.trim().length < 3) {
+    return res.status(400).json({ error: "Incidente inválido." });
+  }
+  db.prepare(`
+    INSERT INTO incident_events (guild_id, severity, title, details, created_by)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(req.staff.guild.id, severity, title.trim(), details.trim(), req.staff.user.id);
+  res.status(201).json({ ok: true });
+});
+
+app.post("/api/innovation/assistant", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const { kind = "summary", input } = req.body;
+  if (typeof input !== "string" || input.trim().length < 3 || input.length > 4000) {
+    return res.status(400).json({ error: "Entrada do assistente inválida." });
+  }
+  const output = kind === "reason"
+    ? `Motivo sugerido: ${input.trim().slice(0, 500)}. Ação registrada após revisão da equipe.`
+    : `Resumo: ${input.trim().slice(0, 800)}\nPróximo passo: revisar contexto, evidências e risco antes de agir.`;
+  db.prepare(`
+    INSERT INTO assistant_history (guild_id, actor_id, kind, input, output)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(req.staff.guild.id, req.staff.user.id, kind, input.trim(), output);
+  res.json({ output });
+});
+
+app.patch("/api/innovation/status", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const { status, message = "" } = req.body;
+  if (!["operational", "degraded", "maintenance", "incident"].includes(status)) {
+    return res.status(400).json({ error: "Status público inválido." });
+  }
+  db.prepare(`
+    INSERT INTO public_status (guild_id, status, message)
+    VALUES (?, ?, ?)
+    ON CONFLICT(guild_id) DO UPDATE SET status = excluded.status, message = excluded.message,
+      updated_at = datetime('now')
+  `).run(req.staff.guild.id, status, String(message).slice(0, 1000));
+  res.json({ ok: true });
+});
+
+app.get("/api/public-status", (req, res) => {
+  const status = db.prepare("SELECT * FROM public_status WHERE guild_id = ?").get(GUILD_ID);
+  res.json(status || { status: "operational", message: "" });
+});
+
 app.get("/api/admin/channels", authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
   const channels = await req.staff.guild.channels.fetch();
   const textTypes = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);

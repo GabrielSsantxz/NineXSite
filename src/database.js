@@ -405,6 +405,91 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS session_audit_user
     ON session_audit(guild_id, user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS member_risk (
+    guild_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    member_tag TEXT NOT NULL,
+    score INTEGER NOT NULL DEFAULT 0,
+    level TEXT NOT NULL DEFAULT 'low',
+    reasons TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(guild_id, member_id)
+  );
+  CREATE TABLE IF NOT EXISTS behavior_timeline (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    details TEXT NOT NULL,
+    risk_delta INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS behavior_timeline_member
+    ON behavior_timeline(guild_id, member_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS moderation_workflows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    trigger_action TEXT NOT NULL,
+    trigger_count INTEGER NOT NULL DEFAULT 1,
+    trigger_days INTEGER NOT NULL DEFAULT 30,
+    target_action TEXT NOT NULL,
+    duration_ms INTEGER,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS approval_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    requester_id TEXT NOT NULL,
+    requester_tag TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    target_tag TEXT NOT NULL,
+    action TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+    approver_id TEXT,
+    approver_tag TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS incident_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'medium',
+    title TEXT NOT NULL,
+    details TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    resolved_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS reputation (
+    guild_id TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    subject_tag TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('member', 'staff')),
+    score INTEGER NOT NULL DEFAULT 50,
+    samples INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(guild_id, subject_id, kind)
+  );
+  CREATE TABLE IF NOT EXISTS assistant_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    input TEXT NOT NULL,
+    output TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS public_status (
+    guild_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'operational',
+    message TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 for (const [table, column, definition] of [
