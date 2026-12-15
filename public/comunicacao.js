@@ -292,6 +292,7 @@ function showRoom() {
   $("#room-link-input").value = inviteUrl;
   $("#people-count").textContent = String(state.participants.length);
   $("#watch-count").textContent = String(state.participants.length);
+  $("#room-header-count").textContent = `${state.participants.length} ${state.participants.length === 1 ? "pessoa" : "pessoas"}`;
   renderParticipants(state.participants);
   renderScreenShelf();
   updateRoomControls();
@@ -334,6 +335,7 @@ function appendMessage(message) {
 function renderParticipants(participants) {
   $("#people-count").textContent = String(participants.length);
   $("#watch-count").textContent = String(participants.length);
+  $("#room-header-count").textContent = `${participants.length} ${participants.length === 1 ? "pessoa" : "pessoas"}`;
   const holder = $("#participants-list");
   const me = participants.find((participant) => participant.user_id === currentIdentityId());
   state.currentRole = me?.role || "participant";
@@ -899,7 +901,7 @@ function setupEvents() {
   });
   $("#share-screen").addEventListener("click", shareScreen);
   $(".room-home").addEventListener("click", () => location.assign("/comunicacao"));
-  $("#copy-room-link").addEventListener("click", async () => {
+  $("#copy-room-link-header").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("#room-link-input").value);
       toast("Link copiado.");

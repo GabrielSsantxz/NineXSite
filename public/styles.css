@@ -1767,6 +1767,63 @@ input[type="search"]::-webkit-search-cancel-button {
   filter: grayscale(1) brightness(1.5);
   cursor: pointer;
 }
+
+input[type="checkbox"], input[type="radio"] {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  appearance: none;
+  border: 1px solid #514b58;
+  background: #111015;
+  cursor: pointer;
+  transition: border-color .14s, background-color .14s, box-shadow .14s;
+}
+
+input[type="checkbox"] { border-radius: 5px; }
+input[type="radio"] { border-radius: 50%; }
+
+input[type="checkbox"]:hover, input[type="radio"]:hover {
+  border-color: #8b5cf6aa;
+}
+
+input[type="checkbox"]:checked {
+  border-color: #8b5cf6;
+  background-color: #8b5cf6;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8.2 2.7 2.7 6.3-6.3' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 14px;
+}
+
+input[type="radio"]:checked {
+  border-color: #8b5cf6;
+  background: radial-gradient(circle, #fff 0 2px, #8b5cf6 2.5px 6px, transparent 6.5px);
+}
+
+input[type="checkbox"]:disabled, input[type="radio"]:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  width: 22px;
+  height: 28px;
+  margin: 0;
+  opacity: .72;
+  cursor: pointer;
+  filter: grayscale(1) brightness(1.45);
+}
+
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible {
+  outline: 2px solid #b391d0;
+  outline-offset: 2px;
+}
 button, a, input, select, textarea { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline-color: #b391d0;

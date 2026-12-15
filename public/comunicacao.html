@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/comunicacao.css?v=13">
+    <link rel="stylesheet" href="/comunicacao.css?v=15">
   </head>
   <body>
     <header class="public-header">
@@ -88,6 +88,10 @@
             <span class="room-code" id="stage-code"></span>
             <span class="room-private" id="stage-private">Privada</span>
           </div>
+          <div class="room-header-actions">
+            <span class="room-header-count" id="room-header-count">1 pessoa</span>
+            <button id="copy-room-link-header" type="button">Copiar convite</button>
+          </div>
         </div>
         <div class="room-notice">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>
@@ -112,7 +116,7 @@
               </button>
             </div>
             <section class="screen-shelf hidden" id="screen-shelf" aria-label="Telas compartilhadas" aria-live="polite"></section>
-            <div class="room-link-row">
+            <div class="room-link-row" aria-hidden="true">
               <label>Chame a galera</label>
               <div class="room-link-copy">
                 <input id="room-link-input" readonly>
@@ -169,6 +173,6 @@
     </dialog>
 
     <div class="toast" id="toast" role="status"></div>
-    <script src="/comunicacao.js?v=13" defer></script>
+    <script src="/comunicacao.js?v=14" defer></script>
   </body>
 </html>
