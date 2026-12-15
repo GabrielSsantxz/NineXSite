@@ -2138,105 +2138,146 @@ async function renderServer() {
 
 async function renderOperations() {
   const [data, innovation] = await Promise.all([api("/api/operations"), api("/api/innovation")]);
-  const watchlist = data.watchlist.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.member_tag)}</strong><p class="subtle-copy">${escapeHtml(item.reason)}</p></div><span class="badge ${item.risk === "high" ? "red" : item.risk === "medium" ? "amber" : ""}">${escapeHtml(item.risk)}</span><button class="button small danger" data-watchlist-remove="${escapeHtml(item.member_id)}">Remover</button></div>`).join("");
-  const scheduled = data.scheduled.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.action)} · ${escapeHtml(item.target_tag)}</strong><p class="subtle-copy">${escapeHtml(item.reason)} · ${formatDate(item.execute_at)}</p></div><span class="badge ${item.status === "pending" ? "amber" : ""}">${escapeHtml(item.status)}</span>${item.status === "pending" ? `<button class="button small" data-scheduled-cancel="${item.id}">Cancelar</button>` : ""}</div>`).join("");
-  const notifications = data.notifications.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.title)}</strong><p class="subtle-copy">${escapeHtml(item.message)}</p></div><span class="badge ${item.read_at ? "" : "purple"}">${item.read_at ? "Lida" : "Nova"}</span></div>`).join("");
-  const analytics = data.analytics.map((item) => `<div class="log-line"><strong>${escapeHtml(item.action)}</strong><span>${formatNumber(item.count)}</span></div>`).join("");
-  const sessions = data.sessions.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.user_tag)}</strong><p class="subtle-copy">${escapeHtml(item.event)} · ${escapeHtml(item.ip_address || "IP não informado")}</p></div><time>${formatDate(item.created_at)}</time></div>`).join("");
-  const risks = innovation.risks.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.member_tag)}</strong><p class="subtle-copy">${escapeHtml(item.level)} · ${escapeHtml(item.reasons)}</p></div><span class="badge ${item.score >= 70 ? "red" : item.score >= 45 ? "amber" : ""}">${item.score}/100</span></div>`).join("");
-  const workflows = innovation.workflows.map((item) => `<div class="log-line"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.trigger_action)} ×${item.trigger_count} → ${escapeHtml(item.target_action)}</span></div>`).join("");
-  const approvals = innovation.approvals.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.target_tag)} · ${escapeHtml(item.action)}</strong><p class="subtle-copy">${escapeHtml(item.reason)}</p></div><span class="badge ${item.status === "pending" ? "amber" : ""}">${escapeHtml(item.status)}</span></div>`).join("");
-  const incidents = innovation.incidents.map((item) => `<div class="log-line"><div><strong>${escapeHtml(item.title)}</strong><p class="subtle-copy">${escapeHtml(item.details)}</p></div><span class="badge ${item.severity === "critical" ? "red" : "amber"}">${escapeHtml(item.severity)}</span></div>`).join("");
-  const reputation = innovation.reputation.map((item) => `<div class="log-line"><strong>${escapeHtml(item.subject_tag)} · ${escapeHtml(item.kind)}</strong><span>${item.score}/100</span></div>`).join("");
+  const pendingScheduled = data.scheduled.filter((item) => item.status === "pending");
+  const pendingApprovals = innovation.approvals.filter((item) => item.status === "pending");
+  const scheduled = pendingScheduled.slice(0, 5).map((item) =>
+    `<div class="log-line"><div><strong>${escapeHtml(item.action)} · ${escapeHtml(item.target_tag)}</strong><p class="subtle-copy">${formatDate(item.execute_at)} · ${escapeHtml(item.reason)}</p></div><button class="button small" data-scheduled-cancel="${item.id}">Cancelar</button></div>`).join("");
+  const watchlist = data.watchlist.slice(0, 5).map((item) =>
+    `<div class="log-line"><div><strong>${escapeHtml(item.member_tag)}</strong><p class="subtle-copy">${escapeHtml(item.reason)}</p></div><span class="badge ${item.risk === "high" ? "red" : item.risk === "medium" ? "amber" : ""}">${escapeHtml(item.risk)}</span><button class="button small danger" data-watchlist-remove="${escapeHtml(item.member_id)}">Remover</button></div>`).join("");
+  const risks = innovation.risks.slice(0, 5).map((item) =>
+    `<div class="log-line"><div><strong>${escapeHtml(item.member_tag)}</strong><p class="subtle-copy">${escapeHtml(item.level)}</p></div><span class="badge ${item.score >= 70 ? "red" : item.score >= 45 ? "amber" : ""}">${item.score}/100</span></div>`).join("");
+  const approvals = pendingApprovals.slice(0, 5).map((item) =>
+    `<div class="log-line"><div><strong>${escapeHtml(item.target_tag)} · ${escapeHtml(item.action)}</strong><p class="subtle-copy">${escapeHtml(item.reason)}</p></div><span class="badge amber">Pendente</span></div>`).join("");
+  const incidents = innovation.incidents.slice(0, 5).map((item) =>
+    `<div class="log-line"><div><strong>${escapeHtml(item.title)}</strong><p class="subtle-copy">${escapeHtml(item.details)}</p></div><span class="badge ${item.severity === "critical" ? "red" : "amber"}">${escapeHtml(item.severity)}</span></div>`).join("");
+  const workflows = innovation.workflows.slice(0, 5).map((item) =>
+    `<div class="log-line"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.trigger_action)} ×${item.trigger_count} → ${escapeHtml(item.target_action)}</span></div>`).join("");
+  const notifications = data.notifications.filter((item) => !item.read_at).slice(0, 5);
+  const metrics = [
+    ["Ações agendadas", pendingScheduled.length, "clock"],
+    ["Watchlist", data.watchlist.length, "shield"],
+    ["Riscos altos", innovation.risks.filter((item) => item.score >= 45).length, "alert"],
+    ["Aprovações", pendingApprovals.length, "check"],
+  ];
   document.querySelector("#page-content").innerHTML = `${pageHeading("operations")}
-    <div class="admin-module-grid">
-      <article class="card content-card"><h2>Watchlist</h2><p class="section-caption">Monitore membros de risco e registre o motivo.</p><form id="watchlist-form" class="settings-form"><div class="field"><label>ID do membro</label><input class="input" name="memberId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="memberTag" maxlength="100" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div><div class="field"><label>Risco</label><select class="select" name="risk"><option value="low">Baixo</option><option value="medium" selected>Médio</option><option value="high">Alto</option></select></div><button class="button primary" type="submit">Adicionar à watchlist</button></form><div class="admin-channel-list">${watchlist || emptyState("Lista vazia", "Nenhum membro está sendo monitorado.", "shield")}</div></article>
-      <article class="card content-card"><h2>Ações agendadas</h2><p class="section-caption">Programe ban, kick, timeout ou advertência.</p><form id="scheduled-form" class="settings-form"><div class="field"><label>ID do membro</label><input class="input" name="targetId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="targetTag" maxlength="100" required></div><div class="field"><label>Ação</label><select class="select" name="action"><option value="warn">Advertir</option><option value="timeout">Timeout</option><option value="kick">Expulsar</option><option value="ban">Banir</option><option value="untimeout">Remover timeout</option><option value="unban">Desbanir</option></select></div><div class="field"><label>Duração do timeout (minutos)</label><input class="input" name="durationMs" type="number" min="1" max="40320"></div><div class="field"><label>Executar em</label><input class="input" name="executeAt" type="datetime-local" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div><button class="button primary" type="submit">Agendar ação</button></form><div class="admin-channel-list">${scheduled || emptyState("Sem agendamentos", "Nenhuma ação está programada.", "clock")}</div></article>
-      <article class="card content-card"><h2>Notificações internas</h2><div class="admin-channel-list">${notifications || emptyState("Sem notificações", "Tudo está atualizado.", "bell")}</div><button class="button" id="notifications-read">Marcar todas como lidas</button></article>
-      <article class="card content-card"><h2>Analytics (30 dias)</h2><div class="admin-channel-list">${analytics || emptyState("Sem dados", "Nenhuma ação registrada.", "chart")}</div><a class="button" href="/api/operations/backup" target="_blank" rel="noopener noreferrer">Exportar backup JSON</a></article>
-      <article class="card content-card"><h2>Auditoria de sessões</h2><div class="admin-channel-list">${sessions || emptyState("Sem acessos", "Nenhum evento de sessão registrado.", "shield")}</div></article>
-      <article class="card content-card"><h2>Risk Score e timeline</h2><div class="admin-channel-list">${risks || emptyState("Sem riscos", "Recalcule o risco pelo botão abaixo.", "shield")}</div><form id="risk-form" class="settings-form"><div class="field"><label>ID do membro</label><input class="input" name="memberId" pattern="[0-9]{17,20}" required></div><button class="button primary" type="submit">Calcular risco</button></form></article>
-      <article class="card content-card"><h2>Workflows inteligentes</h2><div class="admin-channel-list">${workflows || emptyState("Sem workflows", "Nenhuma regra criada.", "bell")}</div><form id="workflow-form" class="settings-form"><div class="field"><label>Nome</label><input class="input" name="name" required></div><div class="field"><label>Quando ocorrer</label><select class="select" name="triggerAction"><option value="warn">Advertência</option><option value="timeout">Timeout</option><option value="kick">Expulsão</option><option value="ban">Banimento</option></select></div><div class="field"><label>Quantidade</label><input class="input" name="triggerCount" type="number" min="1" max="20" value="3"></div><div class="field"><label>Janela (dias)</label><input class="input" name="triggerDays" type="number" min="1" max="365" value="30"></div><div class="field"><label>Executar</label><select class="select" name="targetAction"><option value="timeout">Timeout</option><option value="kick">Expulsão</option><option value="ban">Banimento</option><option value="warn">Advertência</option></select></div><button class="button primary" type="submit">Criar workflow</button></form></article>
-      <article class="card content-card"><h2>Aprovação dupla</h2><div class="admin-channel-list">${approvals || emptyState("Sem solicitações", "Nenhuma ação aguarda aprovação.", "shield")}</div><form id="approval-form" class="settings-form"><div class="field"><label>ID do alvo</label><input class="input" name="targetId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="targetTag" required></div><div class="field"><label>Ação</label><select class="select" name="action"><option value="warn">Advertir</option><option value="timeout">Timeout</option><option value="kick">Expulsar</option><option value="ban">Banir</option></select></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" required></textarea></div><button class="button primary" type="submit">Solicitar aprovação</button></form></article>
-      <article class="card content-card"><h2>Incidentes em tempo real</h2><div class="admin-channel-list">${incidents || emptyState("Sem incidentes", "Nenhum incidente registrado.", "alert")}</div><form id="incident-form" class="settings-form"><div class="field"><label>Título</label><input class="input" name="title" required></div><div class="field"><label>Severidade</label><select class="select" name="severity"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option><option value="critical">Crítica</option></select></div><div class="field"><label>Detalhes</label><textarea class="textarea" name="details" required></textarea></div><button class="button primary" type="submit">Registrar incidente</button></form></article>
-      <article class="card content-card"><h2>Reputação e assistente</h2><div class="admin-channel-list">${reputation || emptyState("Sem reputação", "Nenhuma pontuação registrada.", "users")}</div><form id="assistant-form" class="settings-form"><div class="field"><label>Tipo</label><select class="select" name="kind"><option value="summary">Resumo</option><option value="reason">Motivo</option></select></div><div class="field"><label>Contexto</label><textarea class="textarea" name="input" maxlength="4000" required></textarea></div><button class="button primary" type="submit">Gerar sugestão</button></form></article>
+    <div class="stats-grid operations-summary">${metrics.map(([label, value, glyph]) =>
+      `<article class="card stat-card"><div class="stat-top"><span>${label}</span><span class="stat-icon">${icon(glyph)}</span></div><strong class="stat-value">${formatNumber(value)}</strong></article>`).join("")}</div>
+    <div class="toolbar operations-actions">
+      <button class="button primary" data-operation-modal="schedule">Agendar ação</button>
+      <button class="button" data-operation-modal="watchlist">Adicionar watchlist</button>
+      <button class="button" data-operation-modal="approval">Solicitar aprovação</button>
+      <button class="button" data-operation-modal="incident">Registrar incidente</button>
+      <button class="button" data-operation-modal="risk">Calcular risco</button>
+      <button class="button" data-operation-modal="assistant">Assistente</button>
+      <a class="button" href="/api/operations/backup" target="_blank" rel="noopener noreferrer">Exportar dados</a>
+    </div>
+    <div class="admin-module-grid operations-grid">
+      <article class="card content-card"><h2>Próximas ações</h2><p class="section-caption">Agenda ativa.</p><div class="admin-channel-list">${scheduled || emptyState("Sem ações", "Nenhuma ação está programada.", "clock")}</div></article>
+      <article class="card content-card"><h2>Monitoramento</h2><p class="section-caption">Watchlist e Risk Score.</p><div class="admin-channel-list">${watchlist || emptyState("Watchlist vazia", "Nenhum membro monitorado.", "shield")}${risks}</div></article>
+      <article class="card content-card"><h2>Automações</h2><p class="section-caption">Workflows e aprovações pendentes.</p><div class="admin-channel-list">${workflows || emptyState("Sem workflows", "Nenhuma regra criada.", "bell")}${approvals}</div><button class="button small" data-operation-modal="workflow">Novo workflow</button></article>
+      <article class="card content-card"><h2>Incidentes e alertas</h2><p class="section-caption">Eventos recentes e notificações novas.</p><div class="admin-channel-list">${incidents || emptyState("Sem incidentes", "Nenhum evento registrado.", "alert")}${notifications.map((item) => `<div class="log-line"><strong>${escapeHtml(item.title)}</strong><span class="badge purple">Nova</span></div>`).join("")}</div>${notifications.length ? '<button class="button small" id="notifications-read">Marcar notificações como lidas</button>' : ""}</article>
     </div>`;
-  document.querySelector("#watchlist-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try {
-      await api("/api/operations/watchlist", { method: "POST", body: JSON.stringify({
-        memberId: form.get("memberId"), memberTag: form.get("memberTag"),
-        reason: form.get("reason"), risk: form.get("risk"),
-      }) });
-      toast("Watchlist atualizada."); renderOperations();
-    } catch (error) { toast(error.message, "error"); }
-  });
-  document.querySelector("#scheduled-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    try {
-      const action = form.get("action");
-      await api("/api/operations/scheduled", { method: "POST", body: JSON.stringify({
-        targetId: form.get("targetId"), targetTag: form.get("targetTag"), action,
-        reason: form.get("reason"), executeAt: form.get("executeAt"),
-        durationMs: action === "timeout" ? Number(form.get("durationMs")) * 60_000 : null,
-      }) });
-      toast("Ação agendada."); renderOperations();
-    } catch (error) { toast(error.message, "error"); }
-  });
-  document.querySelectorAll("[data-watchlist-remove]").forEach((button) => button.addEventListener("click", async () => {
-    await api(`/api/operations/watchlist/${button.dataset.watchlistRemove}`, { method: "DELETE" });
-    renderOperations();
-  }));
+  document.querySelectorAll("[data-operation-modal]").forEach((button) =>
+    button.addEventListener("click", () => openOperationModal(button.dataset.operationModal)));
   document.querySelectorAll("[data-scheduled-cancel]").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/operations/scheduled/${button.dataset.scheduledCancel}`, { method: "DELETE" });
     renderOperations();
   }));
-  document.querySelector("#notifications-read").addEventListener("click", async () => {
+  document.querySelectorAll("[data-watchlist-remove]").forEach((button) => button.addEventListener("click", async () => {
+    await api(`/api/operations/watchlist/${button.dataset.watchlistRemove}`, { method: "DELETE" });
+    renderOperations();
+  }));
+  document.querySelector("#notifications-read")?.addEventListener("click", async () => {
     await api("/api/operations/notifications/read", { method: "POST" });
     renderOperations();
   });
-  document.querySelector("#risk-form").addEventListener("submit", async (event) => {
+}
+
+function openOperationModal(kind) {
+  const forms = {
+    schedule: {
+      title: "Agendar ação",
+      fields: `<div class="field"><label>ID do membro</label><input class="input" name="targetId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="targetTag" maxlength="100" required></div><div class="field"><label>Ação</label><select class="select" name="action"><option value="warn">Advertir</option><option value="timeout">Timeout</option><option value="kick">Expulsar</option><option value="ban">Banir</option><option value="untimeout">Remover timeout</option><option value="unban">Desbanir</option></select></div><div class="field"><label>Executar em</label><input class="input" name="executeAt" type="datetime-local" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div>`,
+      submit: "Agendar",
+    },
+    watchlist: {
+      title: "Adicionar à watchlist",
+      fields: `<div class="field"><label>ID do membro</label><input class="input" name="memberId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="memberTag" maxlength="100" required></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div><div class="field"><label>Risco</label><select class="select" name="risk"><option value="low">Baixo</option><option value="medium" selected>Médio</option><option value="high">Alto</option></select></div>`,
+      submit: "Salvar",
+    },
+    approval: {
+      title: "Solicitar aprovação",
+      fields: `<div class="field"><label>ID do alvo</label><input class="input" name="targetId" pattern="[0-9]{17,20}" required></div><div class="field"><label>Nome ou tag</label><input class="input" name="targetTag" maxlength="100" required></div><div class="field"><label>Ação</label><select class="select" name="action"><option value="warn">Advertir</option><option value="timeout">Timeout</option><option value="kick">Expulsar</option><option value="ban">Banir</option></select></div><div class="field"><label>Motivo</label><textarea class="textarea" name="reason" maxlength="1000" required></textarea></div>`,
+      submit: "Solicitar",
+    },
+    incident: {
+      title: "Registrar incidente",
+      fields: `<div class="field"><label>Título</label><input class="input" name="title" maxlength="120" required></div><div class="field"><label>Severidade</label><select class="select" name="severity"><option value="low">Baixa</option><option value="medium" selected>Média</option><option value="high">Alta</option><option value="critical">Crítica</option></select></div><div class="field"><label>Detalhes</label><textarea class="textarea" name="details" maxlength="1000" required></textarea></div>`,
+      submit: "Registrar",
+    },
+    workflow: {
+      title: "Novo workflow",
+      fields: `<div class="field"><label>Nome</label><input class="input" name="name" maxlength="80" required></div><div class="field"><label>Quando ocorrer</label><select class="select" name="triggerAction"><option value="warn">Advertência</option><option value="timeout">Timeout</option><option value="kick">Expulsão</option><option value="ban">Banimento</option></select></div><div class="field"><label>Quantidade</label><input class="input" name="triggerCount" type="number" min="1" max="20" value="3" required></div><div class="field"><label>Janela (dias)</label><input class="input" name="triggerDays" type="number" min="1" max="365" value="30" required></div><div class="field"><label>Executar</label><select class="select" name="targetAction"><option value="timeout">Timeout</option><option value="kick">Expulsão</option><option value="ban">Banimento</option><option value="warn">Advertência</option></select></div>`,
+      submit: "Criar",
+    },
+    assistant: {
+      title: "Assistente de moderação",
+      fields: `<div class="field"><label>Tipo</label><select class="select" name="kind"><option value="summary">Resumo</option><option value="reason">Motivo</option></select></div><div class="field"><label>Contexto</label><textarea class="textarea" name="input" maxlength="4000" required></textarea></div>`,
+      submit: "Gerar",
+    },
+    risk: {
+      title: "Calcular Risk Score",
+      fields: `<div class="field"><label>ID do membro</label><input class="input" name="memberId" pattern="[0-9]{17,20}" required></div>`,
+      submit: "Calcular",
+    },
+  };
+  const form = forms[kind];
+  if (!form) return;
+  showModal(`<div class="modal-head"><div><h2>${form.title}</h2></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div><form id="operation-modal-form" class="settings-form">${form.fields}<div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" type="submit">${form.submit}</button></div></form>`);
+  document.querySelector("#operation-modal-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    const memberId = new FormData(event.currentTarget).get("memberId");
-    await api(`/api/innovation/risk/${memberId}`, { method: "POST" });
-    renderOperations();
-  });
-  document.querySelector("#workflow-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    await api("/api/innovation/workflow", { method: "POST", body: JSON.stringify({
-      name: form.get("name"), triggerAction: form.get("triggerAction"),
-      triggerCount: Number(form.get("triggerCount")), triggerDays: Number(form.get("triggerDays")),
-      targetAction: form.get("targetAction"), durationMs: 5 * 60_000,
-    }) });
-    renderOperations();
-  });
-  document.querySelector("#approval-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    await api("/api/innovation/approval", { method: "POST", body: JSON.stringify({
-      targetId: form.get("targetId"), targetTag: form.get("targetTag"),
-      action: form.get("action"), reason: form.get("reason"),
-    }) });
-    renderOperations();
-  });
-  document.querySelector("#incident-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    await api("/api/innovation/incident", { method: "POST", body: JSON.stringify({
-      title: form.get("title"), severity: form.get("severity"), details: form.get("details"),
-    }) });
-    renderOperations();
-  });
-  document.querySelector("#assistant-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const result = await api("/api/innovation/assistant", { method: "POST", body: JSON.stringify({
-      kind: form.get("kind"), input: form.get("input"),
-    }) });
-    toast(result.output);
+    const values = new FormData(event.currentTarget);
+    try {
+      if (kind === "schedule") {
+        await api("/api/operations/scheduled", { method: "POST", body: JSON.stringify({
+          targetId: values.get("targetId"), targetTag: values.get("targetTag"),
+          action: values.get("action"), reason: values.get("reason"),
+          executeAt: values.get("executeAt"), durationMs: values.get("action") === "timeout" ? 5 * 60_000 : null,
+        }) });
+      } else if (kind === "watchlist") {
+        await api("/api/operations/watchlist", { method: "POST", body: JSON.stringify({
+          memberId: values.get("memberId"), memberTag: values.get("memberTag"),
+          reason: values.get("reason"), risk: values.get("risk"),
+        }) });
+      } else if (kind === "approval") {
+        await api("/api/innovation/approval", { method: "POST", body: JSON.stringify({
+          targetId: values.get("targetId"), targetTag: values.get("targetTag"),
+          action: values.get("action"), reason: values.get("reason"),
+        }) });
+      } else if (kind === "incident") {
+        await api("/api/innovation/incident", { method: "POST", body: JSON.stringify({
+          title: values.get("title"), severity: values.get("severity"), details: values.get("details"),
+        }) });
+      } else if (kind === "workflow") {
+        await api("/api/innovation/workflow", { method: "POST", body: JSON.stringify({
+          name: values.get("name"), triggerAction: values.get("triggerAction"),
+          triggerCount: Number(values.get("triggerCount")), triggerDays: Number(values.get("triggerDays")),
+          targetAction: values.get("targetAction"), durationMs: 5 * 60_000,
+        }) });
+      } else if (kind === "assistant") {
+        const result = await api("/api/innovation/assistant", { method: "POST", body: JSON.stringify({
+          kind: values.get("kind"), input: values.get("input"),
+        }) });
+        toast(result.output);
+      } else if (kind === "risk") {
+        await api(`/api/innovation/risk/${values.get("memberId")}`, { method: "POST" });
+      }
+      closeModal();
+      toast(kind === "assistant" ? "Sugestão gerada." : "Operação concluída.");
+      renderOperations();
+    } catch (error) {
+      toast(error.message, "error");
+    }
   });
 }
 
