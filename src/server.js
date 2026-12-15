@@ -2057,8 +2057,9 @@ app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) 
     auditEntries: moderationCount + activityCount,
     channels: req.staff.guild.channels.cache.size,
   });
+});
 
-  app.get("/api/operations", authenticateStaff("settings.manage"), (req, res) => {
+app.get("/api/operations", authenticateStaff("settings.manage"), (req, res) => {
     const guildId = req.staff.guild.id;
     const watchlist = db.prepare(`
       SELECT member_id, member_tag, reason, risk, created_by, created_at
@@ -2160,7 +2161,6 @@ app.get("/api/server-summary", authenticateStaff("settings.manage"), (req, res) 
     res.setHeader("Content-Disposition", `attachment; filename="ninex-${guildId}-${Date.now()}.json"`);
     res.json({ exportedAt: new Date().toISOString(), guildId, data: backup });
   });
-});
 
 app.get("/api/admin/channels", authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
   const channels = await req.staff.guild.channels.fetch();
