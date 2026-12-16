@@ -124,11 +124,12 @@ test("persistencia do elenco mantém perfis vinculados ao Discord ao excluir uma
 
   db.prepare("DELETE FROM roster_categories WHERE guild_id = ? AND id = ?").run(guildId, categoryId);
   const profile = db.prepare(`
-    SELECT category_id, display_name FROM roster_members WHERE guild_id = ? AND discord_id = ?
+    SELECT category_id, display_name, banner_url FROM roster_members WHERE guild_id = ? AND discord_id = ?
   `).get(guildId, discordId);
 
   assert.equal(profile.category_id, null);
   assert.equal(profile.display_name, "Pessoa");
+  assert.equal(profile.banner_url, "");
   db.prepare("DELETE FROM roster_members WHERE guild_id = ?").run(guildId);
 });
 

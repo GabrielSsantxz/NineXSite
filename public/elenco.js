@@ -70,6 +70,7 @@ function renderProfile(member) {
   closeProfile(false);
   lastFocusedElement = document.activeElement;
   const name = member.display_name || member.discord.displayName || member.discord.globalName;
+  const banner = member.banner_url || member.discord.banner;
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const socials = member.socialLinks.map((link) =>
     `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
@@ -95,8 +96,8 @@ function renderProfile(member) {
       <button class="roster-modal-close" id="roster-close" type="button" aria-label="Fechar perfil">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
-      <div class="roster-modal-banner">${member.discord.banner
-        ? `<img data-roster-banner="true" src="${escapeRosterHtml(member.discord.banner)}" alt="" referrerpolicy="no-referrer">` : ""}</div>
+      <div class="roster-modal-banner">${banner
+        ? `<img data-roster-banner="true" src="${escapeRosterHtml(banner)}" alt="" referrerpolicy="no-referrer">` : ""}</div>
       <div class="roster-modal-content">
         <div class="roster-modal-identity">
           ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}

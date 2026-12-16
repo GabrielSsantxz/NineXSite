@@ -769,10 +769,15 @@ async function renderRosterAdmin() {
 function openRosterEditor(profile, categories) {
   const isEditing = Boolean(profile);
   const hasUploadedMusic = Boolean(profile?.music_url?.startsWith("/api/roster/audio/"));
+  const hasUploadedMusicCover = Boolean(profile?.music_cover?.startsWith("/api/roster/image/"));
+  const hasCustomBanner = Boolean(profile?.banner_url);
+  const hasUploadedBanner = Boolean(profile?.banner_url?.startsWith("/api/roster/image/"));
   const discordMusicParts = profile?.music_url?.match(/^\/api\/roster\/discord-audio\/(\d{17,20})\/(\d{17,20})\/\d{17,20}$/);
   const discordMusicLink = discordMusicParts && state.guild?.id
     ? `https://discord.com/channels/${state.guild.id}/${discordMusicParts[1]}/${discordMusicParts[2]}` : "";
   const initialMusicSource = hasUploadedMusic ? "file" : "link";
+  const initialCoverSource = hasUploadedMusicCover ? "file" : "link";
+  const initialBannerSource = hasCustomBanner ? "custom" : "discord";
   const options = categories.map((category) =>
     `<option value="${category.id}" ${Number(profile?.category_id) === Number(category.id) ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("");
   const socials = profile?.socialLinks.map((link) => `${link.label} | ${link.url}`).join("\n") || "";
@@ -821,6 +826,28 @@ function openRosterEditor(profile, categories) {
           </div>
         </div>
       </details>
+      <section class="roster-music-editor roster-banner-editor" aria-labelledby="roster-banner-heading">
+        <div class="roster-music-heading"><div><strong id="roster-banner-heading">Banner do perfil</strong><small>Use o banner pessoal do Discord ou personalize.</small></div></div>
+        <div class="roster-audio-source" role="group" aria-label="Origem do banner">
+          <button class="roster-audio-source-option ${initialBannerSource === "discord" ? "active" : ""}" type="button" data-banner-source="discord" aria-pressed="${initialBannerSource === "discord"}">Discord</button>
+          <button class="roster-audio-source-option ${initialBannerSource === "custom" ? "active" : ""}" type="button" data-banner-source="custom" aria-pressed="${initialBannerSource === "custom"}">Personalizar</button>
+        </div>
+        <div class="roster-audio-panel" data-banner-panel="discord" ${initialBannerSource !== "discord" ? "hidden" : ""}>
+          <p class="roster-hint">Usa o banner pessoal da conta Discord (não o do servidor). Se não houver um, usamos o fundo padrão.</p>
+        </div>
+        <div class="roster-audio-panel" data-banner-panel="custom" ${initialBannerSource !== "custom" ? "hidden" : ""}>
+          <label class="roster-field"><span>Link da imagem <small>Opcional se enviar arquivo</small></span>
+            <input class="input" name="bannerUrl" type="url" value="${escapeHtml(hasUploadedBanner ? "" : profile?.banner_url || "")}" placeholder="https://...">
+          </label>
+          <input class="roster-file-input" type="file" name="bannerFile" accept="image/jpeg,image/png,image/webp">
+          <div class="roster-file-picker">
+            <button class="button" type="button" id="roster-banner-pick">${icon("file")}Enviar imagem</button>
+            <span id="roster-banner-file-name">${hasUploadedBanner ? "Imagem atual mantida" : "JPG, PNG ou WebP"}</span>
+            <button class="button small danger" type="button" id="roster-banner-clear" ${hasCustomBanner ? "" : "hidden"}>Remover</button>
+          </div>
+          <p class="roster-hint">Até 5 MB. Se informar link e arquivo, o arquivo escolhido será usado.</p>
+        </div>
+      </section>
       <section class="roster-music-editor" aria-labelledby="roster-music-heading">
         <div class="roster-music-heading"><div><strong id="roster-music-heading">Música do perfil</strong><small>Opcional · escolha como adicionar.</small></div></div>
         <div class="roster-audio-source" role="group" aria-label="Origem da música">
@@ -847,7 +874,28 @@ function openRosterEditor(profile, categories) {
         <div class="roster-music-fields">
           <label class="roster-field"><span>Título</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Nome da música"></label>
           <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
-          <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
+        </div>
+        <div class="roster-cover-editor">
+          <span class="roster-cover-label">Imagem da música</span>
+          <div class="roster-audio-source" role="group" aria-label="Origem da imagem da música">
+            <button class="roster-audio-source-option ${initialCoverSource === "link" ? "active" : ""}" type="button" data-cover-source="link" aria-pressed="${initialCoverSource === "link"}">${icon("link")}Link</button>
+            <button class="roster-audio-source-option ${initialCoverSource === "file" ? "active" : ""}" type="button" data-cover-source="file" aria-pressed="${initialCoverSource === "file"}">${icon("file")}Arquivo</button>
+          </div>
+          <div class="roster-audio-panel" data-cover-panel="link" ${initialCoverSource !== "link" ? "hidden" : ""}>
+            <label class="roster-field"><span>Link da capa <small>HTTPS</small></span>
+              <input class="input" name="musicCover" type="url" value="${escapeHtml(hasUploadedMusicCover ? "" : profile?.music_cover || "")}" placeholder="https://...">
+            </label>
+            <button class="button small danger roster-image-clear" type="button" id="roster-cover-link-clear" ${profile?.music_cover ? "" : "hidden"}>Remover capa</button>
+          </div>
+          <div class="roster-audio-panel" data-cover-panel="file" ${initialCoverSource !== "file" ? "hidden" : ""}>
+            <input class="roster-file-input" type="file" name="musicCoverFile" accept="image/jpeg,image/png,image/webp">
+            <div class="roster-file-picker">
+              <button class="button" type="button" id="roster-cover-pick">${icon("file")}Enviar capa</button>
+              <span id="roster-cover-file-name">${hasUploadedMusicCover ? "Imagem atual mantida" : "JPG, PNG ou WebP"}</span>
+              <button class="button small danger" type="button" id="roster-cover-clear" ${profile?.music_cover ? "" : "hidden"}>Remover</button>
+            </div>
+            <p class="roster-hint">Até 5 MB.</p>
+          </div>
         </div>
         <p class="roster-hint">A música só toca quando o visitante clicar em reproduzir.</p>
       </section>
@@ -867,13 +915,26 @@ function openRosterEditor(profile, categories) {
   const feedback = document.querySelector("#roster-search-feedback");
   const results = document.querySelector("#roster-search-results");
   const musicFileInput = form.elements.musicFile;
+  const musicCoverFileInput = form.elements.musicCoverFile;
+  const bannerFileInput = form.elements.bannerFile;
   const musicFileName = document.querySelector("#roster-music-file-name");
+  const musicCoverFileName = document.querySelector("#roster-cover-file-name");
+  const bannerFileName = document.querySelector("#roster-banner-file-name");
   const musicClearButton = document.querySelector("#roster-music-clear");
+  const musicCoverClearButton = document.querySelector("#roster-cover-clear");
+  const bannerClearButton = document.querySelector("#roster-banner-clear");
   const musicLinkInput = form.elements.musicUrl;
+  const musicCoverLinkInput = form.elements.musicCover;
+  const bannerLinkInput = form.elements.bannerUrl;
   const musicLinkClearButton = document.querySelector("#roster-music-link-clear");
+  const musicCoverLinkClearButton = document.querySelector("#roster-cover-link-clear");
   const progress = document.querySelector("#roster-editor-progress");
   let removedExistingAudio = false;
+  let removedExistingCover = false;
+  let removedExistingBanner = false;
   form.dataset.musicSource = initialMusicSource;
+  form.dataset.coverSource = initialCoverSource;
+  form.dataset.bannerSource = initialBannerSource;
   const displayAccount = (member, changeable) => {
     selectedHolder.innerHTML = `<div class="roster-selected-person">${avatar(member.avatar, member.displayName || member.username)}
       <span><strong>${escapeHtml(member.displayName || member.username)}</strong><small>${escapeHtml(member.username)} · ${escapeHtml(member.id)}</small></span></div>
@@ -903,20 +964,28 @@ function openRosterEditor(profile, categories) {
   selectedHolder.addEventListener("click", (event) => {
     if (event.target.closest("#roster-change-account")) changeAccount();
   });
-  modal.querySelectorAll("[data-music-source]").forEach((button) => {
-    button.addEventListener("click", () => {
-      form.dataset.musicSource = button.dataset.musicSource;
-      modal.querySelectorAll("[data-music-source]").forEach((option) => {
-        const selected = option === button;
-        option.classList.toggle("active", selected);
-        option.setAttribute("aria-pressed", String(selected));
-      });
-      modal.querySelectorAll("[data-music-panel]").forEach((panel) => {
-        panel.hidden = panel.dataset.musicPanel !== button.dataset.musicSource;
+  const bindSourceSelector = (source) => {
+    modal.querySelectorAll(`[data-${source}-source]`).forEach((button) => {
+      button.addEventListener("click", () => {
+        const selectedSource = button.dataset[`${source}Source`];
+        form.dataset[`${source}Source`] = selectedSource;
+        modal.querySelectorAll(`[data-${source}-source]`).forEach((option) => {
+          const selected = option === button;
+          option.classList.toggle("active", selected);
+          option.setAttribute("aria-pressed", String(selected));
+        });
+        modal.querySelectorAll(`[data-${source}-panel]`).forEach((panel) => {
+          panel.hidden = panel.dataset[`${source}Panel`] !== selectedSource;
+        });
       });
     });
-  });
+  };
+  bindSourceSelector("music");
+  bindSourceSelector("cover");
+  bindSourceSelector("banner");
   document.querySelector("#roster-music-pick").addEventListener("click", () => musicFileInput.click());
+  document.querySelector("#roster-cover-pick").addEventListener("click", () => musicCoverFileInput.click());
+  document.querySelector("#roster-banner-pick").addEventListener("click", () => bannerFileInput.click());
   musicFileInput.addEventListener("change", () => {
     const file = musicFileInput.files[0];
     if (file) {
@@ -934,6 +1003,53 @@ function openRosterEditor(profile, categories) {
     removedExistingAudio = true;
     musicFileName.textContent = "Nenhum arquivo selecionado";
     musicClearButton.hidden = true;
+  });
+  musicCoverFileInput.addEventListener("change", () => {
+    const file = musicCoverFileInput.files[0];
+    if (file) {
+      removedExistingCover = false;
+      musicCoverFileName.textContent = file.name;
+      musicCoverClearButton.hidden = false;
+      return;
+    }
+    musicCoverFileName.textContent = hasUploadedMusicCover ? "Imagem atual mantida" : "JPG, PNG ou WebP";
+  });
+  const clearMusicCover = () => {
+    musicCoverFileInput.value = "";
+    musicCoverLinkInput.value = "";
+    removedExistingCover = true;
+    musicCoverFileName.textContent = "JPG, PNG ou WebP";
+    musicCoverClearButton.hidden = true;
+    musicCoverLinkClearButton.hidden = true;
+  };
+  musicCoverClearButton.addEventListener("click", clearMusicCover);
+  musicCoverLinkInput.addEventListener("input", () => {
+    if (musicCoverLinkInput.value.trim()) removedExistingCover = false;
+    else if (profile?.music_cover) removedExistingCover = true;
+    musicCoverLinkClearButton.hidden = !musicCoverLinkInput.value.trim();
+  });
+  musicCoverLinkClearButton.addEventListener("click", clearMusicCover);
+  bannerFileInput.addEventListener("change", () => {
+    const file = bannerFileInput.files[0];
+    if (file) {
+      removedExistingBanner = false;
+      bannerFileName.textContent = file.name;
+      bannerClearButton.hidden = false;
+      return;
+    }
+    bannerFileName.textContent = hasUploadedBanner ? "Imagem atual mantida" : "JPG, PNG ou WebP";
+  });
+  bannerLinkInput.addEventListener("input", () => {
+    if (bannerLinkInput.value.trim()) removedExistingBanner = false;
+    else if (hasCustomBanner) removedExistingBanner = true;
+    bannerClearButton.hidden = !bannerLinkInput.value.trim() && !hasCustomBanner;
+  });
+  bannerClearButton.addEventListener("click", () => {
+    bannerFileInput.value = "";
+    bannerLinkInput.value = "";
+    removedExistingBanner = true;
+    bannerFileName.textContent = "JPG, PNG ou WebP";
+    bannerClearButton.hidden = true;
   });
   musicLinkInput.addEventListener("input", () => {
     if (musicLinkInput.value.trim() !== discordMusicLink) form.elements.storedDiscordMusicUrl.value = "";
@@ -1005,11 +1121,19 @@ function openRosterEditor(profile, categories) {
       return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
     });
     const selectedMusicFile = form.dataset.musicSource === "file" ? musicFileInput.files[0] : null;
+    const selectedCoverFile = form.dataset.coverSource === "file" ? musicCoverFileInput.files[0] : null;
+    const selectedBannerFile = form.dataset.bannerSource === "custom" ? bannerFileInput.files[0] : null;
     const enteredMusicLink = fields.musicUrl.trim();
     const musicUrl = form.dataset.musicSource === "link"
       ? fields.storedDiscordMusicUrl && enteredMusicLink === discordMusicLink
         ? fields.storedDiscordMusicUrl : enteredMusicLink
       : selectedMusicFile ? "" : hasUploadedMusic && !removedExistingAudio ? profile.music_url : "";
+    const musicCover = form.dataset.coverSource === "link"
+      ? fields.musicCover.trim() || (!removedExistingCover ? profile?.music_cover || "" : "")
+      : selectedCoverFile ? "" : !removedExistingCover ? profile?.music_cover || "" : "";
+    const bannerUrl = form.dataset.bannerSource === "custom"
+      ? fields.bannerUrl.trim() || (hasCustomBanner && !removedExistingBanner ? profile.banner_url : "")
+      : "";
     if ((selectedMusicFile || musicUrl) && (!fields.musicTitle.trim() || !fields.musicArtist.trim())) {
       return toast("Preencha o título e o artista para adicionar a música.", "error");
     }
@@ -1026,17 +1150,20 @@ function openRosterEditor(profile, categories) {
         musicTitle: fields.musicTitle,
         musicArtist: fields.musicArtist,
         musicUrl,
-        musicCover: fields.musicCover,
+        musicCover,
+        bannerUrl,
         sortOrder: Number(fields.sortOrder || 0),
         active: form.elements.active.checked,
       };
       let body = profileData;
-      if (selectedMusicFile) {
+      if (selectedMusicFile || selectedCoverFile || selectedBannerFile) {
         body = new FormData();
         Object.entries(profileData).forEach(([key, value]) => {
           body.append(key, key === "socialLinks" ? JSON.stringify(value) : String(value ?? ""));
         });
-        body.append("musicFile", selectedMusicFile);
+        if (selectedMusicFile) body.append("musicFile", selectedMusicFile);
+        if (selectedCoverFile) body.append("musicCoverFile", selectedCoverFile);
+        if (selectedBannerFile) body.append("bannerFile", selectedBannerFile);
       }
       await api("/api/roster/members", {
         method: "POST",

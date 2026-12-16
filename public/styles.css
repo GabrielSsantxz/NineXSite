@@ -324,6 +324,12 @@ tbody tr:hover { background: #17161d; }
 .roster-audio-source-option.active { border-color: #ffffff13; color: #e6dbf4; background: #211b2a; }
 .roster-audio-panel { display: grid; gap: 2px; }
 .roster-audio-panel[hidden] { display: none; }
+.roster-banner-editor .roster-audio-panel { gap: 9px; }
+.roster-banner-editor > [data-banner-panel="discord"] { min-height: 28px; }
+.roster-cover-editor { display: grid; gap: 8px; padding-top: 11px; border-top: 1px solid #ffffff0d; }
+.roster-cover-label { color: #d3cfda; font-size: 10px; }
+.roster-cover-editor .roster-audio-panel { gap: 8px; }
+.roster-image-clear[hidden] { display: none; }
 .roster-link-help { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
 .roster-link-help .roster-hint { flex: 1; }
 #roster-music-link-clear[hidden] { display: none; }
