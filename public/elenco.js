@@ -73,11 +73,12 @@ function renderProfile(member) {
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const socials = member.socialLinks.map((link) =>
     `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
+  const musicNote = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
   const music = member.music_url
     ? `<section class="roster-music" aria-label="Player musical">
         <div class="roster-album">${member.music_cover
           ? `<img src="${escapeRosterHtml(member.music_cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-          : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>'}</div>
+          : musicNote}</div>
         <div class="roster-track"><strong>${escapeRosterHtml(member.music_title)}</strong><span>${escapeRosterHtml(member.music_artist)}</span></div>
         <button class="roster-play" id="roster-play" type="button" aria-label="Reproduzir música"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg></button>
         <audio id="roster-audio" preload="none" src="${escapeRosterHtml(member.music_url)}"></audio>
@@ -97,11 +98,13 @@ function renderProfile(member) {
       <div class="roster-modal-banner">${member.discord.banner
         ? `<img data-roster-banner="true" src="${escapeRosterHtml(member.discord.banner)}" alt="" referrerpolicy="no-referrer">` : ""}</div>
       <div class="roster-modal-content">
-        ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}
-        <header class="roster-modal-heading"><div><h2 id="roster-profile-name">${escapeRosterHtml(name)}</h2>
-          <p class="roster-modal-role">${escapeRosterHtml(member.role_label || member.discord.roles[0] || "Integrante")}</p></div>
-          ${statusLabels[member.discord.status] ? `<span class="roster-modal-status ${member.discord.status}">${statusLabels[member.discord.status]}</span>` : ""}
-        </header>
+        <div class="roster-modal-identity">
+          ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}
+          <header class="roster-modal-heading"><div><h2 id="roster-profile-name">${escapeRosterHtml(name)}</h2>
+            <p class="roster-modal-role">${escapeRosterHtml(member.role_label || member.discord.roles[0] || "Integrante")}</p></div>
+            ${statusLabels[member.discord.status] ? `<span class="roster-modal-status ${member.discord.status}">${statusLabels[member.discord.status]}</span>` : ""}
+          </header>
+        </div>
         ${member.bio ? `<p class="roster-modal-bio">${escapeRosterHtml(member.bio).replace(/\n/g, "<br>")}</p>` : ""}
         ${socials ? `<nav class="roster-socials" aria-label="Redes sociais">${socials}</nav>` : ""}
         ${music}
@@ -110,6 +113,12 @@ function renderProfile(member) {
   </div>`;
   const backdrop = document.querySelector("#roster-backdrop");
   const closeButton = document.querySelector("#roster-close");
+  const album = modalRoot.querySelector(".roster-album");
+  const albumImage = album?.querySelector("img");
+  albumImage?.addEventListener("error", () => { album.innerHTML = musicNote; }, { once: true });
+  modalRoot.querySelector(".roster-modal-banner img")?.addEventListener("error", (event) => {
+    event.currentTarget.remove();
+  }, { once: true });
   closeButton.addEventListener("click", () => closeProfile());
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) closeProfile();
