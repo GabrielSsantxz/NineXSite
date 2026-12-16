@@ -137,6 +137,9 @@ function setupPlayer() {
   const elapsed = document.querySelector("#roster-elapsed");
   const duration = document.querySelector("#roster-duration");
   const error = document.querySelector("#roster-audio-error");
+  const updateRangeFill = (input, value) => {
+    input.style.setProperty("--range-progress", `${Math.max(0, Math.min(1, value)) * 100}%`);
+  };
   const playIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg>';
   const pauseIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM15 5h4v14h-4z"/></svg>';
   playButton.addEventListener("click", async () => {
@@ -162,6 +165,7 @@ function setupPlayer() {
     elapsed.textContent = formatAudioTime(audio.currentTime);
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       progress.value = String(Math.round(audio.currentTime / audio.duration * 1000));
+      updateRangeFill(progress, audio.currentTime / audio.duration);
     }
   });
   audio.addEventListener("error", () => {
@@ -169,12 +173,17 @@ function setupPlayer() {
     error.hidden = false;
   });
   progress.addEventListener("input", () => {
+    updateRangeFill(progress, Number(progress.value) / Number(progress.max));
     if (Number.isFinite(audio.duration) && audio.duration > 0) {
       audio.currentTime = Number(progress.value) / 1000 * audio.duration;
     }
   });
-  volume.addEventListener("input", () => { audio.volume = Number(volume.value); });
+  volume.addEventListener("input", () => {
+    audio.volume = Number(volume.value);
+    updateRangeFill(volume, audio.volume);
+  });
   audio.volume = Number(volume.value);
+  updateRangeFill(volume, audio.volume);
 }
 
 function closeProfile(restoreFocus = true) {
