@@ -90,14 +90,14 @@ function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX", gu
   const container = new ContainerBuilder()
     .setAccentColor(0x8b5cf6)
     .addSectionComponents(header)
+    .addTextDisplayComponents(...textChunks.map((text) => new TextDisplayBuilder().setContent(text)))
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent(`-# Atualizado <t:${Math.floor(Date.now() / 1000)}:R>`),
+    )
     .addMediaGalleryComponents(
       new MediaGalleryBuilder().addItems(
         new MediaGalleryItemBuilder({ media: { url: bannerUrl } }),
       ),
-    )
-    .addTextDisplayComponents(...textChunks.map((text) => new TextDisplayBuilder().setContent(text)))
-    .addTextDisplayComponents(
-      new TextDisplayBuilder().setContent(`-# Atualizado <t:${Math.floor(Date.now() / 1000)}:R>`),
     )
     .addActionRowComponents(
       new ActionRowBuilder().addComponents(

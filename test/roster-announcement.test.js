@@ -115,6 +115,8 @@ test("builds a Components V2 roster with the website link and quiet member menti
   const button = components.find((component) => component.type === 1).components[0];
   const header = components.find((component) => component.type === 9);
   const banner = components.find((component) => component.type === 12);
+  const bannerIndex = components.indexOf(banner);
+  const buttonIndex = components.findIndex((component) => component.type === 1);
 
   assert.equal(payload.flags, MessageFlags.IsComponentsV2);
   assert.deepEqual(payload.allowedMentions, { parse: [] });
@@ -124,6 +126,7 @@ test("builds a Components V2 roster with the website link and quiet member menti
   assert.doesNotMatch(text, /\d+ integrantes?/);
   assert.equal(header.accessory.media.url, "https://cdn.example/server-icon.png");
   assert.equal(banner.items[0].media.url, "https://ninex.example/roster-banner.png");
+  assert.equal(buttonIndex, bannerIndex + 1);
   assert.equal(button.url, "https://ninex.example/elenco");
   assert.equal(button.label, "Abrir elenco no site");
   db.close();
