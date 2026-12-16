@@ -70,9 +70,9 @@
 @keyframes roster-shimmer { to { background-position: -200% 0; } }
 .roster-modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: #050507e8; backdrop-filter: blur(6px); animation: roster-fade .18s ease; }
 .roster-modal { position: relative; width: min(440px, 100%); max-height: min(700px, calc(100vh - 40px)); overflow: auto; border: 1px solid #ffffff12; border-radius: 20px; background: #0d0d12; box-shadow: 0 24px 72px #0009, 0 0 44px #6d28d912; animation: roster-enter .24s ease; scrollbar-color: #3b3745 transparent; scrollbar-width: thin; }
-.roster-modal-banner { position: relative; height: 72px; overflow: hidden; background: linear-gradient(135deg,#17131f,#101014); }
-.roster-modal-banner img { width: 100%; height: 100%; object-fit: cover; filter: brightness(.56) saturate(.72); }
-.roster-modal-banner::after { position: absolute; inset: 0; background: linear-gradient(180deg,#0d0d1230 0%,#0d0d1280 45%,#0d0d12 100%); content: ""; pointer-events: none; }
+.roster-modal-banner { position: relative; height: 84px; overflow: hidden; background: linear-gradient(135deg,#17131f,#101014); }
+.roster-modal-banner img { width: 100%; height: 100%; object-fit: cover; filter: brightness(.72) saturate(.86); }
+.roster-modal-banner::after { position: absolute; inset: 0; background: linear-gradient(180deg,#0d0d1220 0%,#0d0d1250 55%,#0d0d12c0 100%); content: ""; pointer-events: none; }
 .roster-modal.no-banner .roster-modal-banner { display: none; }
 .roster-modal.no-banner .roster-modal-content { padding-top: 24px; }
 .roster-modal.no-banner .roster-modal-identity { margin-top: 0; }
@@ -165,7 +165,7 @@
   .roster-loading span { min-height: 78px; }
   .roster-modal-backdrop { align-items: end; padding: 0; }
   .roster-modal { width: 100%; max-height: min(88vh, 760px); border-radius: 20px 20px 0 0; border-bottom: 0; }
-  .roster-modal-banner { height: 66px; }
+  .roster-modal-banner { height: 74px; }
   .roster-modal-content { padding: 0 20px 20px; }
   .roster-modal-identity { margin-top: -31px; }
   .roster-modal-avatar { width: 62px; height: 62px; }
