@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/styles.css?v=44">
-    <link rel="stylesheet" href="/elenco.css?v=8">
+    <link rel="stylesheet" href="/elenco.css?v=9">
   </head>
   <body class="roster-page">
     <header class="roster-topbar">
@@ -31,11 +31,18 @@
         <p>As pessoas que fazem parte da comunidade, em um só lugar.</p>
         <div class="roster-count" id="roster-count" aria-live="polite"></div>
       </section>
+      <div class="roster-toolbar">
+        <label class="roster-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 4.5 4.5"/></svg>
+          <input id="roster-search" type="search" autocomplete="off" placeholder="Buscar nome, usuário, cargo ou ID" aria-label="Buscar integrantes">
+        </label>
+        <span class="roster-toolbar-note">Abra um perfil para ver mais detalhes</span>
+      </div>
       <section class="roster-content" id="roster-content" aria-live="polite">
         <div class="roster-loading"><span></span><span></span><span></span></div>
       </section>
     </main>
     <div id="roster-modal-root"></div>
-    <script src="/elenco.js?v=6" defer></script>
+    <script src="/elenco.js?v=7" defer></script>
   </body>
 </html>

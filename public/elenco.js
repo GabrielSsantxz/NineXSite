@@ -1,11 +1,14 @@
 const content = document.querySelector("#roster-content");
 const modalRoot = document.querySelector("#roster-modal-root");
 const count = document.querySelector("#roster-count");
+const searchInput = document.querySelector("#roster-search");
 let rosterMembers = [];
+let rosterCategories = [];
 let lastFocusedElement = null;
 let currentAudio = null;
 let activeProfileId = null;
 let rosterRefreshTimeout = null;
+let rosterLoaded = false;
 
 function escapeRosterHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -29,16 +32,53 @@ function statusMarkup(status) {
   return `<span class="roster-status ${status}" title="${labels[status]}" aria-label="${labels[status]}"></span>`;
 }
 
+function memberRoleLabel(member, fallback = "Integrante") {
+  return member.role_label || member.discord.roles[0] || fallback;
+}
+
+function roleChipsMarkup(roles = []) {
+  const visibleRoles = roles.slice(0, 3);
+  return `${visibleRoles.map((role) => `<span class="roster-role-chip">${escapeRosterHtml(role)}</span>`).join("")}${
+    roles.length > visibleRoles.length
+      ? `<span class="roster-role-chip roster-role-more">+${roles.length - visibleRoles.length}</span>`
+      : ""}`;
+}
+
 function renderRoster(data) {
   rosterMembers = data.members;
-  count.textContent = `${data.members.length} ${data.members.length === 1 ? "integrante" : "integrantes"}`;
-  if (!data.members.length) {
+  rosterCategories = data.categories;
+  rosterLoaded = true;
+  const query = searchInput.value.trim().toLocaleLowerCase("pt-BR");
+  const categoryMap = new Map(rosterCategories.map((category) => [Number(category.id), category.name]));
+  const visibleMembers = rosterMembers.filter((member) => {
+    if (!query) return true;
+    const categoryId = member.category_id === null ? null : Number(member.category_id);
+    const searchable = [
+      member.display_name,
+      member.discord.displayName,
+      member.discord.globalName,
+      member.discord.username,
+      member.discord_id,
+      member.role_label,
+      member.discord.roles.join(" "),
+      categoryMap.get(categoryId),
+      member.bio,
+    ].filter(Boolean).join(" ").toLocaleLowerCase("pt-BR");
+    return searchable.includes(query);
+  });
+  count.textContent = query
+    ? `${visibleMembers.length} de ${rosterMembers.length} integrantes`
+    : `${rosterMembers.length} ${rosterMembers.length === 1 ? "integrante" : "integrantes"}`;
+  if (!visibleMembers.length) {
+    if (query) {
+      content.innerHTML = `<div class="roster-empty"><strong>Nenhum perfil encontrado</strong><p>Tente outro nome, usuário ou cargo.</p></div>`;
+      return;
+    }
     content.innerHTML = `<div class="roster-empty"><strong>O elenco está sendo preparado.</strong><p>Os perfis publicados aparecerão aqui assim que forem configurados.</p></div>`;
     return;
   }
-  const categoryMap = new Map(data.categories.map((category) => [Number(category.id), category.name]));
   const grouped = new Map();
-  for (const member of data.members) {
+  for (const member of visibleMembers) {
     const categoryId = member.category_id === null ? null : Number(member.category_id);
     const key = categoryId === null ? "none" : String(categoryId);
     const group = grouped.get(key) || { name: categoryMap.get(categoryId) || "Outros", members: [] };
@@ -55,7 +95,7 @@ function renderRoster(data) {
       const name = member.display_name || member.discord.displayName || member.discord.globalName;
       return `<button class="roster-card" type="button" data-roster-profile="${escapeRosterHtml(member.discord_id)}" aria-label="Abrir perfil de ${escapeRosterHtml(name)}">
         <span class="roster-card-avatar">${rosterImage(member.discord.avatar, name)}${statusMarkup(member.discord.status)}</span>
-        <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(member.role_label || member.discord.roles[0] || group.name)}</span></span>
+        <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(memberRoleLabel(member, group.name))}</span></span>
         <span class="roster-card-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></span>
       </button>`;
     }).join("")}</div>
@@ -113,6 +153,8 @@ function renderProfile(member) {
   lastFocusedElement = document.activeElement;
   activeProfileId = member.discord_id;
   const name = member.display_name || member.discord.displayName || member.discord.globalName;
+  const roleLabel = memberRoleLabel(member);
+  const extraRoles = member.discord.roles.filter((role) => role !== roleLabel);
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const socials = member.socialLinks.map((link) =>
     `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
@@ -143,10 +185,15 @@ function renderProfile(member) {
         <div class="roster-modal-identity">
           ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}
           <header class="roster-modal-heading"><div><h2 id="roster-profile-name">${escapeRosterHtml(name)}</h2>
-            <p class="roster-modal-role">${escapeRosterHtml(member.role_label || member.discord.roles[0] || "Integrante")}</p></div>
+            <p class="roster-modal-role">${escapeRosterHtml(roleLabel)}</p></div>
             ${statusLabels[member.discord.status] ? `<span class="roster-modal-status ${member.discord.status}">${statusLabels[member.discord.status]}</span>` : ""}
           </header>
         </div>
+        <div class="roster-account-details">
+          <span class="roster-modal-handle">${member.discord.username ? `@${escapeRosterHtml(member.discord.username)}` : "Membro NineX"}</span>
+          <a class="roster-discord-link" href="https://discord.com/users/${escapeRosterHtml(member.discord.id)}" target="_blank" rel="noopener noreferrer">Abrir perfil Discord <span aria-hidden="true">↗</span></a>
+        </div>
+        ${extraRoles.length ? `<div class="roster-role-list" aria-label="Outros cargos do Discord">${roleChipsMarkup(extraRoles)}</div>` : ""}
         ${member.bio ? `<p class="roster-modal-bio">${escapeRosterHtml(member.bio).replace(/\n/g, "<br>")}</p>` : ""}
         ${socials ? `<nav class="roster-socials" aria-label="Redes sociais">${socials}</nav>` : ""}
         ${music}
@@ -186,8 +233,23 @@ function updateOpenProfile(member) {
   }
   syncProfileBanner(member);
   modalRoot.querySelector("#roster-profile-name").textContent = name;
-  modalRoot.querySelector(".roster-modal-role").textContent =
-    member.role_label || member.discord.roles[0] || "Integrante";
+  modalRoot.querySelector(".roster-modal-role").textContent = memberRoleLabel(member);
+  modalRoot.querySelector(".roster-modal-handle").textContent =
+    member.discord.username ? `@${member.discord.username}` : "Membro NineX";
+  const extraRoles = member.discord.roles.filter((role) => role !== memberRoleLabel(member));
+  const roleList = modalRoot.querySelector(".roster-role-list");
+  if (extraRoles.length) {
+    if (roleList) roleList.innerHTML = roleChipsMarkup(extraRoles);
+    else {
+      const newRoleList = document.createElement("div");
+      newRoleList.className = "roster-role-list";
+      newRoleList.setAttribute("aria-label", "Outros cargos do Discord");
+      newRoleList.innerHTML = roleChipsMarkup(extraRoles);
+      modalRoot.querySelector(".roster-account-details").after(newRoleList);
+    }
+  } else {
+    roleList?.remove();
+  }
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const heading = modalRoot.querySelector(".roster-modal-heading");
   let status = heading.querySelector(".roster-modal-status");
@@ -285,6 +347,10 @@ content.addEventListener("click", (event) => {
   if (!button) return;
   const member = rosterMembers.find((item) => item.discord_id === button.dataset.rosterProfile);
   if (member) renderProfile(member);
+});
+
+searchInput.addEventListener("input", () => {
+  if (rosterLoaded) renderRoster({ members: rosterMembers, categories: rosterCategories });
 });
 
 document.addEventListener("keydown", (event) => {

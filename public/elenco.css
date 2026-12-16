@@ -16,6 +16,13 @@
 .roster-intro h1 span { color: var(--purple); }
 .roster-intro p { margin: 10px 0 0; color: var(--muted); font-size: 14px; }
 .roster-count { min-height: 16px; margin-top: 16px; color: #777681; font-size: 11px; letter-spacing: .3px; }
+.roster-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: -12px 0 25px; }
+.roster-search { display: flex; align-items: center; gap: 10px; width: min(360px, 100%); height: 40px; padding: 0 12px; border: 1px solid #ffffff12; border-radius: 9px; background: #101014; transition: border-color .18s, background .18s; }
+.roster-search:focus-within { border-color: #8b5cf65e; background: #121117; }
+.roster-search svg { width: 15px; height: 15px; flex: 0 0 auto; fill: none; stroke: #777681; stroke-width: 1.7; stroke-linecap: round; }
+.roster-search input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--text); background: transparent; font: inherit; font-size: 11px; }
+.roster-search input::placeholder { color: #777681; }
+.roster-toolbar-note { color: #777681; font-size: 10px; }
 .roster-category { margin: 0 0 32px; }
 .roster-category-heading { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; }
 .roster-category-heading h2 { margin: 0; font: 550 13px var(--display); letter-spacing: -.1px; }
@@ -63,6 +70,14 @@
 .roster-modal-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; flex: 1; padding-bottom: 3px; }
 .roster-modal-heading h2 { margin: 0; overflow-wrap: anywhere; font: 600 19px/1.2 var(--display); letter-spacing: -.4px; }
 .roster-modal-role { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.roster-account-details { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 11px; }
+.roster-modal-handle { overflow: hidden; color: #8d8995; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.roster-discord-link { flex: 0 0 auto; color: #c7b2f3; font-size: 10px; transition: color .18s; }
+.roster-discord-link:hover { color: #fff; }
+.roster-discord-link span { margin-left: 2px; }
+.roster-role-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+.roster-role-chip { max-width: 180px; overflow: hidden; padding: 4px 7px; border: 1px solid #ffffff10; border-radius: 5px; color: #aaa5b3; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.roster-role-more { color: #bda7e8; }
 .roster-modal-status { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; color: var(--muted); font-size: 10px; }
 .roster-modal-status::before { width: 6px; height: 6px; border-radius: 50%; background: #777681; content: ""; }
 .roster-modal-status.online::before { background: #55c98d; }
@@ -108,6 +123,9 @@
   .roster-intro { margin-bottom: 30px; }
   .roster-intro h1 { letter-spacing: -1.7px; }
   .roster-intro p { font-size: 13px; }
+  .roster-toolbar { align-items: flex-start; flex-direction: column; gap: 8px; margin: -7px 0 22px; }
+  .roster-search { width: 100%; }
+  .roster-toolbar-note { font-size: 9px; }
   .roster-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
   .roster-card { gap: 8px; min-height: 64px; padding: 8px; }
   .roster-card-avatar { width: 36px; height: 36px; }
@@ -121,6 +139,7 @@
   .roster-modal-avatar { width: 56px; height: 56px; }
   .roster-modal-heading h2 { font-size: 18px; }
   .roster-modal-status { font-size: 9px; }
+  .roster-account-details { margin-top: 10px; }
 }
 @media (max-width: 370px) { .roster-grid { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) {
