@@ -179,6 +179,11 @@ function managedRoleIds(guildId) {
 const rosterProfileCache = new Map();
 const ROSTER_PROFILE_CACHE_MS = 2 * 60 * 1000;
 
+function invalidateRosterDiscordProfile(discordId, guildId = GUILD_ID) {
+  if (!GUILD_ID || guildId !== GUILD_ID || !rosterProfileCache.delete(discordId)) return;
+  events.emit("update", { type: "roster", action: "discord-profile-update", memberId: discordId });
+}
+
 async function getRosterDiscordProfile(guild, discordId) {
   const cached = rosterProfileCache.get(discordId);
   if (cached && cached.expiresAt > Date.now()) return cached.profile;
@@ -205,6 +210,15 @@ async function getRosterDiscordProfile(guild, discordId) {
   rosterProfileCache.set(discordId, { profile, expiresAt: Date.now() + ROSTER_PROFILE_CACHE_MS });
   return profile;
 }
+
+client.on("userUpdate", (_before, user) => {
+  invalidateRosterDiscordProfile(user.id);
+});
+client.on("presenceUpdate", (before, presence) => {
+  if (presence?.guild?.id === GUILD_ID && before?.status !== presence.status) {
+    invalidateRosterDiscordProfile(presence.userId, presence.guild.id);
+  }
+});
 
 async function fetchDiscordAudioAttachment(guild, { channelId, messageId, attachmentId }) {
   try {
@@ -406,6 +420,7 @@ function notifyRoleAccessChanged(roleId) {
 
 client.on("guildMemberUpdate", (before, member) => {
   verifiedMembers.set(member.id, { member, expiresAt: Date.now() + 30_000 });
+  invalidateRosterDiscordProfile(member.id, member.guild.id);
   const rolesChanged = before.roles.cache.size !== member.roles.cache.size
     || before.roles.cache.some((role) => !member.roles.cache.has(role.id));
   if (!rolesChanged) return;
@@ -3923,6 +3938,39 @@ app.get("/api/roster/discord-audio/:channelId/:messageId/:attachmentId", rosterA
 
 const publicRosterLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false });
 
+app.get("/api/roster/events", publicRosterLimiter, (req, res) => {
+  res.set({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-store, no-transform",
+    "X-Accel-Buffering": "no",
+  });
+  const sendRefresh = () => {
+    if (res.destroyed || res.writableEnded || !res.writable) return;
+    res.write('event: update\ndata: {"type":"roster"}\n\n');
+  };
+  const listener = (payload) => {
+    if (payload?.type === "roster" && payload.action === "discord-profile-update") sendRefresh();
+  };
+  const cleanup = () => {
+    clearInterval(heartbeat);
+    events.off("update", listener);
+  };
+  const heartbeat = setInterval(() => {
+    if (res.destroyed || res.writableEnded || !res.writable) {
+      cleanup();
+      return;
+    }
+    res.write(": keepalive\n\n");
+  }, 15_000);
+  events.on("update", listener);
+  res.once("close", cleanup);
+  res.once("finish", cleanup);
+  res.once("error", cleanup);
+  res.flushHeaders();
+  res.write("retry: 5000\n: connected\n\n");
+  sendRefresh();
+});
+
 app.get("/api/roster", publicRosterLimiter, asyncRoute(async (req, res) => {
   if (!GUILD_ID || !client.isReady()) {
     return res.status(503).json({ error: "Os dados do elenco estão indisponíveis enquanto o bot Discord estiver desconectado." });
@@ -3942,7 +3990,7 @@ app.get("/api/roster", publicRosterLimiter, asyncRoute(async (req, res) => {
     const discord = await getRosterDiscordProfile(guild, profile.discord_id);
     return discord ? rosterProfileResponse(profile, discord) : null;
   }));
-  res.set("Cache-Control", "public, max-age=30");
+  res.set("Cache-Control", "no-store");
   res.json({ categories, members: members.filter(Boolean) });
 }));
 

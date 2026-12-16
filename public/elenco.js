@@ -4,6 +4,8 @@ const count = document.querySelector("#roster-count");
 let rosterMembers = [];
 let lastFocusedElement = null;
 let currentAudio = null;
+let activeProfileId = null;
+let rosterRefreshTimeout = null;
 
 function escapeRosterHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -69,6 +71,7 @@ function formatAudioTime(seconds) {
 function renderProfile(member) {
   closeProfile(false);
   lastFocusedElement = document.activeElement;
+  activeProfileId = member.discord_id;
   const name = member.display_name || member.discord.displayName || member.discord.globalName;
   const banner = member.banner_url || member.discord.banner;
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
@@ -126,6 +129,56 @@ function renderProfile(member) {
   });
   closeButton.focus();
   setupPlayer();
+}
+
+function updateOpenProfile(member) {
+  if (activeProfileId !== member.discord_id) return;
+  const name = member.display_name || member.discord.displayName || member.discord.globalName;
+  const avatar = modalRoot.querySelector(".roster-modal-avatar");
+  if (avatar) {
+    const avatarUrl = member.discord.avatar;
+    if (avatarUrl && avatar instanceof HTMLImageElement) {
+      avatar.dataset.rosterName = name;
+      if (avatar.getAttribute("src") !== avatarUrl) avatar.src = avatarUrl;
+    } else if (!avatarUrl && avatar instanceof HTMLImageElement) {
+      avatar.outerHTML = rosterImage("", name, "roster-modal-avatar roster-modal-placeholder");
+    } else if (avatarUrl) {
+      avatar.outerHTML = rosterImage(avatarUrl, name, "roster-modal-avatar");
+    } else {
+      avatar.textContent = String(name || "?").trim().slice(0, 1).toUpperCase() || "?";
+    }
+  }
+  const banner = member.banner_url || member.discord.banner;
+  const bannerHolder = modalRoot.querySelector(".roster-modal-banner");
+  let bannerImage = bannerHolder?.querySelector("img");
+  if (banner && bannerHolder) {
+    if (!bannerImage) {
+      bannerImage = document.createElement("img");
+      bannerImage.dataset.rosterBanner = "true";
+      bannerImage.alt = "";
+      bannerImage.referrerPolicy = "no-referrer";
+      bannerHolder.prepend(bannerImage);
+    }
+    if (bannerImage.getAttribute("src") !== banner) bannerImage.src = banner;
+  } else {
+    bannerImage?.remove();
+  }
+  modalRoot.querySelector("#roster-profile-name").textContent = name;
+  modalRoot.querySelector(".roster-modal-role").textContent =
+    member.role_label || member.discord.roles[0] || "Integrante";
+  const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
+  const heading = modalRoot.querySelector(".roster-modal-heading");
+  let status = heading.querySelector(".roster-modal-status");
+  if (statusLabels[member.discord.status]) {
+    if (!status) {
+      status = document.createElement("span");
+      heading.append(status);
+    }
+    status.className = `roster-modal-status ${member.discord.status}`;
+    status.textContent = statusLabels[member.discord.status];
+  } else {
+    status?.remove();
+  }
 }
 
 function setupPlayer() {
@@ -188,6 +241,7 @@ function setupPlayer() {
 }
 
 function closeProfile(restoreFocus = true) {
+  activeProfileId = null;
   const backdrop = document.querySelector("#roster-backdrop");
   if (!backdrop) return;
   if (currentAudio) {
@@ -221,6 +275,7 @@ document.addEventListener("error", (event) => {
   if (image.dataset.rosterImage === "true") {
     const placeholder = document.createElement("span");
     placeholder.className = `roster-card-placeholder ${image.className}`;
+    if (image.classList.contains("roster-modal-avatar")) placeholder.classList.add("roster-modal-placeholder");
     placeholder.textContent = String(image.dataset.rosterName || "?").trim().slice(0, 1).toUpperCase() || "?";
     image.replaceWith(placeholder);
   } else if (image.dataset.rosterBanner === "true") {
@@ -228,14 +283,24 @@ document.addEventListener("error", (event) => {
   }
 }, true);
 
-async function loadRoster() {
-  content.innerHTML = '<div class="roster-loading"><span></span><span></span><span></span></div>';
+async function loadRoster({ quiet = false } = {}) {
+  if (!quiet) content.innerHTML = '<div class="roster-loading"><span></span><span></span><span></span></div>';
   try {
-    const response = await fetch("/api/roster", { headers: { Accept: "application/json" } });
+    const response = await fetch("/api/roster", { cache: "no-store", headers: { Accept: "application/json" } });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Não foi possível carregar o elenco.");
+    const openProfileId = activeProfileId;
     renderRoster(data);
+    if (openProfileId) {
+      const updatedProfile = data.members.find((member) => member.discord_id === openProfileId);
+      if (updatedProfile) updateOpenProfile(updatedProfile);
+      else closeProfile();
+    }
   } catch (error) {
+    if (quiet) {
+      console.error("Falha ao atualizar o elenco em tempo real:", error);
+      return;
+    }
     count.textContent = "";
     content.innerHTML = `<div class="roster-error"><strong>Elenco temporariamente indisponível</strong>
       <p>${escapeRosterHtml(error.message)}</p><button class="button" id="roster-retry" type="button">Tentar novamente</button></div>`;
@@ -243,4 +308,26 @@ async function loadRoster() {
   }
 }
 
+function scheduleRosterRefresh() {
+  window.clearTimeout(rosterRefreshTimeout);
+  rosterRefreshTimeout = window.setTimeout(() => { void loadRoster({ quiet: true }); }, 250);
+}
+
 loadRoster();
+if ("EventSource" in window) {
+  const rosterEvents = new EventSource("/api/roster/events");
+  rosterEvents.addEventListener("update", scheduleRosterRefresh);
+  window.setInterval(() => {
+    if (document.visibilityState === "visible" && rosterEvents.readyState !== EventSource.OPEN) {
+      void loadRoster({ quiet: true });
+    }
+  }, 120_000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void loadRoster({ quiet: true });
+  });
+  window.addEventListener("beforeunload", () => rosterEvents.close(), { once: true });
+} else {
+  window.setInterval(() => {
+    if (document.visibilityState === "visible") void loadRoster({ quiet: true });
+  }, 120_000);
+}
