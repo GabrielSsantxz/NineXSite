@@ -211,15 +211,6 @@ async function getRosterDiscordProfile(guild, discordId) {
   return profile;
 }
 
-client.on("userUpdate", (_before, user) => {
-  invalidateRosterDiscordProfile(user.id);
-});
-client.on("presenceUpdate", (before, presence) => {
-  if (presence?.guild?.id === GUILD_ID && before?.status !== presence.status) {
-    invalidateRosterDiscordProfile(presence.userId, presence.guild.id);
-  }
-});
-
 async function fetchDiscordAudioAttachment(guild, { channelId, messageId, attachmentId }) {
   try {
     const channel = await guild.channels.fetch(channelId);
@@ -383,6 +374,14 @@ const client = new Client({
     GatewayIntentBits.MessageContent,
   ],
   partials: [Partials.GuildMember, Partials.User],
+});
+client.on("userUpdate", (_before, user) => {
+  invalidateRosterDiscordProfile(user.id);
+});
+client.on("presenceUpdate", (before, presence) => {
+  if (presence?.guild?.id === GUILD_ID && before?.status !== presence.status) {
+    invalidateRosterDiscordProfile(presence.userId, presence.guild.id);
+  }
 });
 const verifiedMembers = new Map();
 async function fetchVerifiedMember(guild, userId) {
