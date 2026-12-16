@@ -314,15 +314,19 @@ function setupPlayer() {
   };
   const playIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg>';
   const pauseIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM15 5h4v14h-4z"/></svg>';
-  playButton.addEventListener("click", async () => {
+  const playAudio = async () => {
     error.hidden = true;
-    if (audio.paused) {
-      try { await audio.play(); }
-      catch {
-        error.textContent = "Não foi possível reproduzir. Use um link direto de áudio ou uma mensagem Discord com anexo acessível.";
-        error.hidden = false;
-      }
-    } else audio.pause();
+    try { await audio.play(); }
+    catch (playError) {
+      error.textContent = playError.name === "NotAllowedError"
+        ? "O navegador bloqueou a reprodução automática. Toque em reproduzir para tentar novamente."
+        : "Não foi possível reproduzir. Confira o link e as permissões do áudio.";
+      error.hidden = false;
+    }
+  };
+  playButton.addEventListener("click", async () => {
+    if (audio.paused) await playAudio();
+    else audio.pause();
   });
   audio.addEventListener("play", () => {
     playButton.innerHTML = pauseIcon;
@@ -356,6 +360,7 @@ function setupPlayer() {
   });
   audio.volume = Number(volume.value);
   updateRangeFill(volume, audio.volume);
+  void playAudio();
 }
 
 function closeProfile(restoreFocus = true) {
