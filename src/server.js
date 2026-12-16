@@ -177,10 +177,11 @@ function managedRoleIds(guildId) {
 }
 
 const rosterProfileCache = new Map();
-const ROSTER_PROFILE_CACHE_MS = 2 * 60 * 1000;
+const ROSTER_PROFILE_CACHE_MS = 60 * 1000;
 
 function invalidateRosterDiscordProfile(discordId, guildId = GUILD_ID) {
-  if (!GUILD_ID || guildId !== GUILD_ID || !rosterProfileCache.delete(discordId)) return;
+  if (!GUILD_ID || guildId !== GUILD_ID) return;
+  rosterProfileCache.delete(discordId);
   events.emit("update", { type: "roster", action: "discord-profile-update", memberId: discordId });
 }
 

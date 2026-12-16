@@ -68,12 +68,51 @@ function formatAudioTime(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+function syncProfileBanner(member) {
+  const modal = modalRoot.querySelector(".roster-modal");
+  const holder = modalRoot.querySelector(".roster-modal-banner");
+  if (!modal || !holder) return;
+
+  const sources = [...new Set([member.banner_url, member.discord?.banner].filter(Boolean))];
+  let image = holder.querySelector("img");
+  if (!sources.length) {
+    image?.remove();
+    modal.classList.add("no-banner");
+    return;
+  }
+
+  modal.classList.remove("no-banner");
+  const currentSource = image?.dataset.bannerSource;
+  let sourceIndex = sources.indexOf(currentSource);
+  if (sourceIndex < 0) sourceIndex = 0;
+  if (!image) {
+    image = document.createElement("img");
+    image.alt = "";
+    image.referrerPolicy = "no-referrer";
+    holder.prepend(image);
+  }
+
+  const useSource = (index) => {
+    sourceIndex = index;
+    image.dataset.bannerSource = sources[index];
+    image.src = sources[index];
+  };
+  image.onerror = () => {
+    if (sourceIndex + 1 < sources.length) {
+      useSource(sourceIndex + 1);
+      return;
+    }
+    image.remove();
+    modal.classList.add("no-banner");
+  };
+  if (image.dataset.bannerSource !== sources[sourceIndex]) useSource(sourceIndex);
+}
+
 function renderProfile(member) {
   closeProfile(false);
   lastFocusedElement = document.activeElement;
   activeProfileId = member.discord_id;
   const name = member.display_name || member.discord.displayName || member.discord.globalName;
-  const banner = member.banner_url || member.discord.banner;
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const socials = member.socialLinks.map((link) =>
     `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
@@ -99,8 +138,7 @@ function renderProfile(member) {
       <button class="roster-modal-close" id="roster-close" type="button" aria-label="Fechar perfil">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
       </button>
-      <div class="roster-modal-banner">${banner
-        ? `<img data-roster-banner="true" src="${escapeRosterHtml(banner)}" alt="" referrerpolicy="no-referrer">` : ""}</div>
+      <div class="roster-modal-banner"></div>
       <div class="roster-modal-content">
         <div class="roster-modal-identity">
           ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}
@@ -117,12 +155,10 @@ function renderProfile(member) {
   </div>`;
   const backdrop = document.querySelector("#roster-backdrop");
   const closeButton = document.querySelector("#roster-close");
+  syncProfileBanner(member);
   const album = modalRoot.querySelector(".roster-album");
   const albumImage = album?.querySelector("img");
   albumImage?.addEventListener("error", () => { album.innerHTML = musicNote; }, { once: true });
-  modalRoot.querySelector(".roster-modal-banner img")?.addEventListener("error", (event) => {
-    event.currentTarget.remove();
-  }, { once: true });
   closeButton.addEventListener("click", () => closeProfile());
   backdrop.addEventListener("click", (event) => {
     if (event.target === backdrop) closeProfile();
@@ -148,21 +184,7 @@ function updateOpenProfile(member) {
       avatar.textContent = String(name || "?").trim().slice(0, 1).toUpperCase() || "?";
     }
   }
-  const banner = member.banner_url || member.discord.banner;
-  const bannerHolder = modalRoot.querySelector(".roster-modal-banner");
-  let bannerImage = bannerHolder?.querySelector("img");
-  if (banner && bannerHolder) {
-    if (!bannerImage) {
-      bannerImage = document.createElement("img");
-      bannerImage.dataset.rosterBanner = "true";
-      bannerImage.alt = "";
-      bannerImage.referrerPolicy = "no-referrer";
-      bannerHolder.prepend(bannerImage);
-    }
-    if (bannerImage.getAttribute("src") !== banner) bannerImage.src = banner;
-  } else {
-    bannerImage?.remove();
-  }
+  syncProfileBanner(member);
   modalRoot.querySelector("#roster-profile-name").textContent = name;
   modalRoot.querySelector(".roster-modal-role").textContent =
     member.role_label || member.discord.roles[0] || "Integrante";
@@ -318,16 +340,10 @@ if ("EventSource" in window) {
   const rosterEvents = new EventSource("/api/roster/events");
   rosterEvents.addEventListener("update", scheduleRosterRefresh);
   window.setInterval(() => {
-    if (document.visibilityState === "visible" && rosterEvents.readyState !== EventSource.OPEN) {
-      void loadRoster({ quiet: true });
-    }
+    if (document.visibilityState === "visible") void loadRoster({ quiet: true });
   }, 120_000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void loadRoster({ quiet: true });
   });
   window.addEventListener("beforeunload", () => rosterEvents.close(), { once: true });
-} else {
-  window.setInterval(() => {
-    if (document.visibilityState === "visible") void loadRoster({ quiet: true });
-  }, 120_000);
 }

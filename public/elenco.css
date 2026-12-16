@@ -45,9 +45,12 @@
 @keyframes roster-shimmer { to { background-position: -200% 0; } }
 .roster-modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: #050507d9; backdrop-filter: blur(2px); animation: roster-fade .18s ease; }
 .roster-modal { position: relative; width: min(480px, 100%); max-height: min(680px, calc(100vh - 40px)); overflow: auto; border: 1px solid #ffffff12; border-radius: 12px; background: #111116; box-shadow: 0 16px 48px #0008; animation: roster-enter .24s ease; }
-.roster-modal-banner { position: relative; height: 96px; overflow: hidden; background: #17151c; }
+.roster-modal-banner { position: relative; height: 80px; overflow: hidden; background: #17151c; }
 .roster-modal-banner img { width: 100%; height: 100%; object-fit: cover; }
 .roster-modal-banner::after { position: absolute; inset: auto 0 0; height: 32px; background: linear-gradient(transparent,#111116); content: ""; pointer-events: none; }
+.roster-modal.no-banner .roster-modal-banner { display: none; }
+.roster-modal.no-banner .roster-modal-content { padding-top: 20px; }
+.roster-modal.no-banner .roster-modal-identity { margin-top: 0; }
 .roster-modal-close { position: absolute; top: 12px; right: 12px; z-index: 2; display: grid; width: 30px; height: 30px; place-items: center; border: 1px solid #ffffff1a; border-radius: 8px; color: #d7d4dc; background: #09090c80; cursor: pointer; }
 .roster-modal-close:hover { background: #26222f; }
 .roster-modal-content { position: relative; padding: 0 20px 18px; }
@@ -107,7 +110,7 @@
   .roster-card-copy span { font-size: 9px; }
   .roster-modal-backdrop { align-items: end; padding: 0; }
   .roster-modal { width: 100%; max-height: min(88vh, 760px); border-radius: 16px 16px 0 0; border-bottom: 0; }
-  .roster-modal-banner { height: 84px; }
+  .roster-modal-banner { height: 68px; }
   .roster-modal-content { padding: 0 18px 18px; }
   .roster-modal-identity { gap: 10px; margin-top: -28px; }
   .roster-modal-avatar { width: 56px; height: 56px; }
