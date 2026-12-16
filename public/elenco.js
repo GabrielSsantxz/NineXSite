@@ -135,7 +135,7 @@ function setupPlayer() {
     if (audio.paused) {
       try { await audio.play(); }
       catch {
-        error.textContent = "Não foi possível reproduzir esta fonte de áudio.";
+        error.textContent = "Não foi possível reproduzir. Use um link direto de áudio ou uma mensagem Discord com anexo acessível.";
         error.hidden = false;
       }
     } else audio.pause();
@@ -156,7 +156,7 @@ function setupPlayer() {
     }
   });
   audio.addEventListener("error", () => {
-    error.textContent = "A fonte de áudio não está disponível ou não é compatível.";
+    error.textContent = "Áudio indisponível. Confira o link ou as permissões do canal Discord.";
     error.hidden = false;
   });
   progress.addEventListener("input", () => {

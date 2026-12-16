@@ -807,8 +807,8 @@ function openRosterEditor(profile, categories) {
           <select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select>
         </label>
       </div>
-      <details class="roster-advanced" ${profile?.bio || socials || profile?.music_url ? "open" : ""}>
-        <summary>Biografia, links e música <span>Opcional</span></summary>
+      <details class="roster-advanced" ${profile?.bio || socials ? "open" : ""}>
+        <summary>Biografia e redes sociais <span>Opcional</span></summary>
         <div class="roster-advanced-content">
           <label class="roster-field"><span>Biografia</span>
             <textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Uma apresentação curta">${escapeHtml(profile?.bio || "")}</textarea>
@@ -816,41 +816,41 @@ function openRosterEditor(profile, categories) {
           <label class="roster-field"><span>Redes sociais <small>Um link por linha: Nome | https://...</small></span>
             <textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/...">${escapeHtml(socials)}</textarea>
           </label>
-          <section class="roster-music-editor" aria-labelledby="roster-music-heading">
-            <div class="roster-music-heading"><div><strong id="roster-music-heading">Música do perfil</strong><small>Opcional · escolha arquivo ou link direto.</small></div></div>
-            <div class="roster-audio-source" role="group" aria-label="Origem da música">
-              <button class="roster-audio-source-option ${initialMusicSource === "link" ? "active" : ""}" type="button" data-music-source="link" aria-pressed="${initialMusicSource === "link"}">${icon("link")}Link</button>
-              <button class="roster-audio-source-option ${initialMusicSource === "file" ? "active" : ""}" type="button" data-music-source="file" aria-pressed="${initialMusicSource === "file"}">${icon("file")}Arquivo</button>
-            </div>
-            <div class="roster-audio-panel" data-music-panel="link" ${initialMusicSource !== "link" ? "hidden" : ""}>
-              <label class="roster-field"><span>Link direto da música</span>
-                <input class="input" name="musicUrl" type="url" value="${escapeHtml(discordMusicLink || (hasUploadedMusic ? "" : profile?.music_url || ""))}" placeholder="Link de áudio ou mensagem do Discord">
-              </label>
-              <input type="hidden" name="storedDiscordMusicUrl" value="${escapeHtml(discordMusicParts ? profile.music_url : "")}">
-              <div class="roster-link-help"><p class="roster-hint">Cole um link direto de áudio ou o link da mensagem Discord com o arquivo anexado. O bot precisa ter acesso ao canal.</p>
-                <button class="button small danger" type="button" id="roster-music-link-clear" ${profile?.music_url ? "" : "hidden"}>Remover música</button></div>
-            </div>
-            <div class="roster-audio-panel" data-music-panel="file" ${initialMusicSource !== "file" ? "hidden" : ""}>
-              <input class="roster-file-input" type="file" name="musicFile" accept=".mp3,.m4a,.aac,.ogg,.wav,.webm,.flac,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav,audio/webm,audio/flac">
-              <div class="roster-file-picker">
-                <button class="button" type="button" id="roster-music-pick">${icon("file")}Escolher arquivo</button>
-                <span id="roster-music-file-name">${hasUploadedMusic ? "Arquivo atual mantido" : "Nenhum arquivo selecionado"}</span>
-                <button class="button small danger" type="button" id="roster-music-clear" ${profile?.music_url ? "" : "hidden"}>Remover</button>
-              </div>
-              <p class="roster-hint">MP3, M4A, AAC, OGG, WAV, WebM ou FLAC · até 20 MB.</p>
-            </div>
-            <div class="roster-music-fields">
-              <label class="roster-field"><span>Título</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Nome da música"></label>
-              <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
-              <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
-            </div>
-          </section>
           <div class="roster-field roster-order-control"><label for="roster-sort-order">Ordem de exibição</label>
             ${rosterNumberStepper("sortOrder", profile?.sort_order ?? 0, 0, 10000, "ordem de exibição", "roster-sort-order")}
           </div>
-          <p class="roster-hint">A música só toca quando o visitante clicar em reproduzir. Avatar e banner vêm do Discord.</p>
         </div>
       </details>
+      <section class="roster-music-editor" aria-labelledby="roster-music-heading">
+        <div class="roster-music-heading"><div><strong id="roster-music-heading">Música do perfil</strong><small>Opcional · escolha como adicionar.</small></div></div>
+        <div class="roster-audio-source" role="group" aria-label="Origem da música">
+          <button class="roster-audio-source-option ${initialMusicSource === "link" ? "active" : ""}" type="button" data-music-source="link" aria-pressed="${initialMusicSource === "link"}">${icon("link")}Link</button>
+          <button class="roster-audio-source-option ${initialMusicSource === "file" ? "active" : ""}" type="button" data-music-source="file" aria-pressed="${initialMusicSource === "file"}">${icon("file")}Arquivo</button>
+        </div>
+        <div class="roster-audio-panel" data-music-panel="link" ${initialMusicSource !== "link" ? "hidden" : ""}>
+          <label class="roster-field"><span>Link de áudio ou mensagem Discord</span>
+            <input class="input" name="musicUrl" type="url" value="${escapeHtml(discordMusicLink || (hasUploadedMusic ? "" : profile?.music_url || ""))}" placeholder="https://...">
+          </label>
+          <input type="hidden" name="storedDiscordMusicUrl" value="${escapeHtml(discordMusicParts ? profile.music_url : "")}">
+          <div class="roster-link-help"><p class="roster-hint">Use um link direto de áudio ou a mensagem Discord com o anexo. O bot precisa ler o canal; o link da mensagem também renova URLs de anexo expiradas. Links de páginas como YouTube/Spotify não são reproduzíveis aqui.</p>
+            <button class="button small danger" type="button" id="roster-music-link-clear" ${profile?.music_url ? "" : "hidden"}>Remover música</button></div>
+        </div>
+        <div class="roster-audio-panel" data-music-panel="file" ${initialMusicSource !== "file" ? "hidden" : ""}>
+          <input class="roster-file-input" type="file" name="musicFile" accept=".mp3,.m4a,.aac,.ogg,.wav,.webm,.flac,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav,audio/webm,audio/flac">
+          <div class="roster-file-picker">
+            <button class="button" type="button" id="roster-music-pick">${icon("file")}Escolher arquivo</button>
+            <span id="roster-music-file-name">${hasUploadedMusic ? "Arquivo atual mantido" : "Nenhum arquivo selecionado"}</span>
+            <button class="button small danger" type="button" id="roster-music-clear" ${profile?.music_url ? "" : "hidden"}>Remover</button>
+          </div>
+          <p class="roster-hint">MP3, M4A, AAC, OGG, WAV, WebM ou FLAC · até 20 MB.</p>
+        </div>
+        <div class="roster-music-fields">
+          <label class="roster-field"><span>Título</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Nome da música"></label>
+          <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
+          <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
+        </div>
+        <p class="roster-hint">A música só toca quando o visitante clicar em reproduzir.</p>
+      </section>
       <footer class="roster-editor-footer">
         <label class="roster-visibility"><input type="checkbox" name="active" ${profile?.active === false ? "" : "checked"}><span>${statusLabel}</span></label>
         <div><button class="button" type="button" data-close-modal>Cancelar</button>

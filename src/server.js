@@ -1773,10 +1773,11 @@ app.post("/api/appeals/:id/reverse", mutating, authenticateStaff("appeals.revers
 }));
 
 app.get("/api/events", authenticateStaff(), (req, res) => {
-  res.setHeader("Content-Type", "text/event-stream");
-  res.setHeader("Cache-Control", "no-cache, no-transform");
-  res.setHeader("X-Accel-Buffering", "no");
-  res.flushHeaders();
+  res.set({
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "private, no-cache, no-store, no-transform",
+    "X-Accel-Buffering": "no",
+  });
   const send = (payload) => {
     if (res.destroyed || res.writableEnded || !res.writable) return;
     res.write(`event: update\ndata: ${JSON.stringify(payload)}\n\n`);
@@ -1794,19 +1795,30 @@ app.get("/api/events", authenticateStaff(), (req, res) => {
     if (!userStreams.size) staffStreams.delete(userId);
   };
   const heartbeat = setInterval(() => {
-    const active = db.prepare("SELECT 1 FROM sessions WHERE sid = ? AND expires_at > ?").get(req.sessionId, Date.now());
-    if (!active) {
-      res.end();
-      return;
-    }
     if (res.destroyed || res.writableEnded || !res.writable) {
       cleanup();
       return;
     }
+    let active;
+    try {
+      active = db.prepare("SELECT 1 FROM sessions WHERE sid = ? AND expires_at > ?").get(req.sessionId, Date.now());
+    } catch (error) {
+      console.error("Falha ao validar a sessão do fluxo de eventos:", error);
+      cleanup();
+      res.destroy(error);
+      return;
+    }
+    if (!active) {
+      res.end();
+      return;
+    }
     res.write(": keepalive\n\n");
-  }, 25000);
+  }, 15000);
   res.once("close", cleanup);
   res.once("finish", cleanup);
+  res.once("error", cleanup);
+  res.flushHeaders();
+  res.write("retry: 5000\n: connected\n\n");
 });
 
 app.get("/api/stats", authenticateStaff("dashboard.read"), (req, res) => {
