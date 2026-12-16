@@ -3776,7 +3776,7 @@ app.get("/api/roster/discord-members", authenticateStaff("roster.manage"), async
       id: member.id,
       displayName: member.displayName,
       username: member.user.username,
-      avatar: member.user.displayAvatarURL({ size: 96 }),
+      avatar: member.user.displayAvatarURL({ size: 128 }),
     })),
   });
 }));
