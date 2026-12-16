@@ -766,6 +766,47 @@ async function renderRosterAdmin() {
   }));
 }
 
+const rosterSocialPlatforms = [
+  { id: "instagram", label: "Instagram", domains: ["instagram.com"], placeholder: "https://instagram.com/usuario" },
+  { id: "tiktok", label: "TikTok", domains: ["tiktok.com"], placeholder: "https://tiktok.com/@usuario" },
+  { id: "youtube", label: "YouTube", domains: ["youtube.com", "youtu.be"], placeholder: "https://youtube.com/@canal" },
+  { id: "twitch", label: "Twitch", domains: ["twitch.tv"], placeholder: "https://twitch.tv/usuario" },
+  { id: "x", label: "X / Twitter", domains: ["x.com", "twitter.com"], placeholder: "https://x.com/usuario" },
+  { id: "discord", label: "Discord", domains: ["discord.com", "discord.gg"], placeholder: "https://discord.gg/convite" },
+  { id: "spotify", label: "Spotify", domains: ["spotify.com"], placeholder: "https://open.spotify.com/..." },
+  { id: "github", label: "GitHub", domains: ["github.com"], placeholder: "https://github.com/usuario" },
+  { id: "linkedin", label: "LinkedIn", domains: ["linkedin.com"], placeholder: "https://linkedin.com/in/usuario" },
+  { id: "facebook", label: "Facebook", domains: ["facebook.com", "fb.com"], placeholder: "https://facebook.com/usuario" },
+  { id: "other", label: "Outra rede", domains: [], placeholder: "https://..." },
+];
+
+function rosterSocialPlatformId(link = {}) {
+  const label = String(link.label || "").toLowerCase().trim();
+  const url = String(link.url || "").toLowerCase();
+  const host = url.replace(/^https?:\/\//, "").split(/[/?#]/, 1)[0].replace(/^www\./, "");
+  const platform = rosterSocialPlatforms.find((item) =>
+    item.id !== "other" && (item.id === label
+      || item.label.toLowerCase() === label
+      || item.domains.some((domain) => host === domain || host.endsWith(`.${domain}`))));
+  return platform?.id || "other";
+}
+
+function rosterSocialRowMarkup(link = {}) {
+  const platformId = rosterSocialPlatformId(link);
+  const platform = rosterSocialPlatforms.find((item) => item.id === platformId);
+  const customLabel = platformId === "other" ? String(link.label || "") : "";
+  const options = rosterSocialPlatforms.map((item) =>
+    `<option value="${item.id}" ${item.id === platformId ? "selected" : ""}>${item.label}</option>`).join("");
+  return `<div class="roster-social-row" data-roster-social-row>
+    <div class="roster-social-row-main">
+      <select class="select" data-social-platform aria-label="Rede social">${options}</select>
+      <input class="input" type="url" data-social-url aria-label="Link da rede social" value="${escapeHtml(link.url || "")}" placeholder="${platform.placeholder}">
+      <button class="icon-button danger roster-social-remove" type="button" data-social-remove aria-label="Remover rede social">${icon("close")}</button>
+    </div>
+    <input class="input roster-social-custom" data-social-label aria-label="Nome da rede social" value="${escapeHtml(customLabel)}" placeholder="Nome da rede" ${platformId === "other" ? "" : "hidden"}>
+  </div>`;
+}
+
 function openRosterEditor(profile, categories) {
   const isEditing = Boolean(profile);
   const hasUploadedMusic = Boolean(profile?.music_url?.startsWith("/api/roster/audio/"));
@@ -780,7 +821,7 @@ function openRosterEditor(profile, categories) {
   const initialBannerSource = hasCustomBanner ? "custom" : "discord";
   const options = categories.map((category) =>
     `<option value="${category.id}" ${Number(profile?.category_id) === Number(category.id) ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("");
-  const socials = profile?.socialLinks.map((link) => `${link.label} | ${link.url}`).join("\n") || "";
+  const socialRows = profile?.socialLinks.map(rosterSocialRowMarkup).join("") || "";
   const statusLabel = profile?.active === false ? "Oculto da página pública" : "Visível na página pública";
   showModal(`<header class="modal-head roster-editor-head">
       <div><span class="eyebrow">${isEditing ? "ELENCO / PERFIL" : "ELENCO / NOVO PERFIL"}</span>
@@ -812,15 +853,22 @@ function openRosterEditor(profile, categories) {
           <select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select>
         </label>
       </div>
-      <details class="roster-advanced" ${profile?.bio || socials ? "open" : ""}>
+      <details class="roster-advanced" ${profile?.bio || profile?.socialLinks?.length ? "open" : ""}>
         <summary>Biografia e redes sociais <span>Opcional</span></summary>
         <div class="roster-advanced-content">
           <label class="roster-field"><span>Biografia</span>
             <textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Uma apresentação curta">${escapeHtml(profile?.bio || "")}</textarea>
           </label>
-          <label class="roster-field"><span>Redes sociais <small>Um link por linha: Nome | https://...</small></span>
-            <textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/...">${escapeHtml(socials)}</textarea>
-          </label>
+          <div class="roster-field"><span>Redes sociais <small>Adicione até 8 links</small></span>
+            <div class="roster-social-editor">
+              <div class="roster-social-list" id="roster-social-list">${socialRows}</div>
+              <p class="roster-social-empty" id="roster-social-empty" ${socialRows ? "hidden" : ""}>Nenhuma rede adicionada.</p>
+              <div class="roster-social-footer">
+                <button class="button small" type="button" id="roster-social-add">${icon("plus")}Adicionar rede</button>
+                <span id="roster-social-count"></span>
+              </div>
+            </div>
+          </div>
           <div class="roster-field roster-order-control"><label for="roster-sort-order">Ordem de exibição</label>
             ${rosterNumberStepper("sortOrder", profile?.sort_order ?? 0, 0, 10000, "ordem de exibição", "roster-sort-order")}
           </div>
@@ -928,6 +976,10 @@ function openRosterEditor(profile, categories) {
   const bannerLinkInput = form.elements.bannerUrl;
   const musicLinkClearButton = document.querySelector("#roster-music-link-clear");
   const musicCoverLinkClearButton = document.querySelector("#roster-cover-link-clear");
+  const socialList = document.querySelector("#roster-social-list");
+  const socialAddButton = document.querySelector("#roster-social-add");
+  const socialCount = document.querySelector("#roster-social-count");
+  const socialEmpty = document.querySelector("#roster-social-empty");
   const progress = document.querySelector("#roster-editor-progress");
   let removedExistingAudio = false;
   let removedExistingCover = false;
@@ -961,6 +1013,33 @@ function openRosterEditor(profile, categories) {
     document.querySelector("#roster-discord-search").focus();
   };
   const saveButton = form.querySelector('[type="submit"]');
+  const updateSocialEditor = () => {
+    const rowCount = socialList.querySelectorAll("[data-roster-social-row]").length;
+    socialCount.textContent = `${rowCount}/8`;
+    socialAddButton.disabled = rowCount >= 8;
+    socialEmpty.hidden = rowCount > 0;
+  };
+  socialList.addEventListener("click", (event) => {
+    if (!event.target.closest("[data-social-remove]")) return;
+    event.target.closest("[data-roster-social-row]").remove();
+    updateSocialEditor();
+  });
+  socialList.addEventListener("change", (event) => {
+    if (!event.target.matches("[data-social-platform]")) return;
+    const row = event.target.closest("[data-roster-social-row]");
+    const platform = rosterSocialPlatforms.find((item) => item.id === event.target.value);
+    const customLabel = row.querySelector("[data-social-label]");
+    customLabel.hidden = platform.id !== "other";
+    row.querySelector("[data-social-url]").placeholder = platform.placeholder;
+    if (!customLabel.hidden) customLabel.focus();
+  });
+  socialAddButton.addEventListener("click", () => {
+    if (socialList.querySelectorAll("[data-roster-social-row]").length >= 8) return;
+    socialList.insertAdjacentHTML("beforeend", rosterSocialRowMarkup());
+    updateSocialEditor();
+    socialList.lastElementChild.querySelector("[data-social-url]").focus();
+  });
+  updateSocialEditor();
   selectedHolder.addEventListener("click", (event) => {
     if (event.target.closest("#roster-change-account")) changeAccount();
   });
@@ -1112,14 +1191,18 @@ function openRosterEditor(profile, categories) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const fields = Object.fromEntries(new FormData(form).entries());
-    const socialLines = fields.socialLinks.split("\n").map((line) => line.trim()).filter(Boolean);
-    if (socialLines.some((line) => !line.includes("|"))) {
-      return toast("Use o formato Nome | https://... nos links sociais.", "error");
-    }
-    const socialLinks = socialLines.map((line) => {
-      const separator = line.indexOf("|");
-      return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
+    const socialLinks = [...socialList.querySelectorAll("[data-roster-social-row]")].flatMap((row) => {
+      const url = row.querySelector("[data-social-url]").value.trim();
+      if (!url) return [];
+      const platform = rosterSocialPlatforms.find((item) =>
+        item.id === row.querySelector("[data-social-platform]").value);
+      const label = platform.id === "other"
+        ? row.querySelector("[data-social-label]").value.trim() : platform.label;
+      return [{ label, url }];
     });
+    if (socialLinks.some((link) => !link.label)) {
+      return toast("Informe o nome da rede social escolhida como “Outra rede”.", "error");
+    }
     const selectedMusicFile = form.dataset.musicSource === "file" ? musicFileInput.files[0] : null;
     const selectedCoverFile = form.dataset.coverSource === "file" ? musicCoverFileInput.files[0] : null;
     const selectedBannerFile = form.dataset.bannerSource === "custom" ? bannerFileInput.files[0] : null;

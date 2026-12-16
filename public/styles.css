@@ -308,6 +308,18 @@ tbody tr:hover { background: #17161d; }
 .roster-advanced[open] > summary::after { transform: rotate(225deg); }
 .roster-advanced > summary span { color: var(--subtle); font-size: 9px; }
 .roster-advanced-content { display: grid; gap: 12px; padding-bottom: 13px; animation: appear .18s ease; }
+.roster-social-editor { display: grid; gap: 8px; padding: 9px; border: 1px solid #ffffff0d; border-radius: 9px; background: #0e0d12; }
+.roster-social-list { display: grid; gap: 7px; }
+.roster-social-row { display: grid; gap: 6px; min-width: 0; }
+.roster-social-row-main { display: grid; grid-template-columns: 132px minmax(0,1fr) 34px; gap: 6px; min-width: 0; }
+.roster-social-row-main .select, .roster-social-row-main .input { min-width: 0; min-height: 36px; padding-top: 6px; padding-bottom: 6px; font-size: 10px; }
+.roster-social-remove { display: grid; width: 34px; height: 34px; place-items: center; padding: 0; }
+.roster-social-remove svg { width: 14px; height: 14px; }
+.roster-social-custom[hidden], .roster-social-empty[hidden] { display: none !important; }
+.roster-social-empty { margin: 0; color: var(--muted); font-size: 9px; }
+.roster-social-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.roster-social-footer .button { min-height: 30px; }
+.roster-social-footer > span { color: var(--subtle); font-size: 9px; font-variant-numeric: tabular-nums; }
 .roster-music-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .roster-field-wide { grid-column: 1 / -1; }
 .roster-order-control { max-width: 150px; }
@@ -354,6 +366,7 @@ tbody tr:hover { background: #17161d; }
   .modal.roster-editor-modal { align-self: end; max-height: 92vh; padding: 18px; border-radius: 15px 15px 0 0; }
   .roster-basic-fields { grid-template-columns: 1fr; }
   .roster-basic-fields .roster-field:first-child { grid-column: auto; }
+  .roster-social-row-main { grid-template-columns: 105px minmax(0,1fr) 34px; }
   .roster-editor-footer { align-items: stretch; flex-direction: column; }
   .roster-editor-footer > div { justify-content: flex-end; }
   .roster-visibility { min-height: 32px; }
