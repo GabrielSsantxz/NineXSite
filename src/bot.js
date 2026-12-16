@@ -33,6 +33,7 @@ const {
 const { notifyStaff } = require("./notifications");
 const { claimDueStreamSchedules, streamSettings } = require("./transmissions");
 const { claimDueEventReminders } = require("./community-events");
+const { syncRosterAnnouncement } = require("./roster-announcement");
 
 const reason = (command) => command
   .addStringOption((option) =>
@@ -555,7 +556,7 @@ async function processCommunityEventReminders(client, db, guild, events) {
   }
 }
 
-async function startBot(client, { events, db }) {
+async function startBot(client, { events, db, publicUrl = process.env.PUBLIC_URL || "" }) {
   const messageTimes = new Map();
   const repeatedMessages = new Map();
   const joinTimes = new Map();
@@ -563,12 +564,19 @@ async function startBot(client, { events, db }) {
   const moderationInFlight = new Set();
   const honeypotInFlight = new Set();
   let noticeSync = Promise.resolve();
+  let rosterSync = Promise.resolve();
   let schedulerRunning = false;
   const scheduleNoticeSync = (guild) => {
     noticeSync = noticeSync
       .then(() => syncHoneypotNotice(guild, db, client))
       .catch((error) => console.error("Falha ao sincronizar a mensagem do honeypot:", error));
     return noticeSync;
+  };
+  const scheduleRosterSync = (guild) => {
+    rosterSync = rosterSync
+      .then(() => syncRosterAnnouncement({ guild, db, publicUrl }))
+      .catch((error) => console.error("Falha ao sincronizar a mensagem do elenco:", error));
+    return rosterSync;
   };
   const runScheduler = async (guild) => {
     if (schedulerRunning) return;
@@ -591,6 +599,11 @@ async function startBot(client, { events, db }) {
     const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
     if (guild) void scheduleNoticeSync(guild);
   });
+  events.on("update", (update) => {
+    if (update.type !== "roster" || update.action === "discord-profile-update" || !client.isReady()) return;
+    const guild = client.guilds.cache.get(process.env.DISCORD_GUILD_ID);
+    if (guild) void scheduleRosterSync(guild);
+  });
 
   client.once("clientReady", async () => {
     try {
@@ -598,6 +611,7 @@ async function startBot(client, { events, db }) {
       const guild = await client.guilds.fetch(process.env.DISCORD_GUILD_ID);
       seedAutomationSettings(db, guild.id);
       await scheduleNoticeSync(guild);
+      await scheduleRosterSync(guild);
       await registerCommands(guild);
       console.log(`Comandos slash sincronizados em ${guild.name}.`);
       void runScheduler(guild);

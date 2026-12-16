@@ -455,7 +455,7 @@ client.on("guildMemberRemove", (member) => {
 });
 let botStartError = null;
 if (process.env.DISCORD_BOT_TOKEN) {
-  startBot(client, { events, db }).catch((error) => {
+  startBot(client, { events, db, publicUrl: PUBLIC_URL }).catch((error) => {
     botStartError = error.message;
     console.error("Falha ao iniciar o bot Discord:", error);
   });
@@ -3600,6 +3600,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   };
   const submitted = (field) => Object.prototype.hasOwnProperty.call(req.body, field);
   const logChannelId = readField("logChannelId", "log_channel_id");
+  const rosterChannelId = readField("rosterChannelId", "roster_channel_id");
   const welcomeChannelId = readField("welcomeChannelId", "welcome_channel_id");
   const welcomeMessage = readField("welcomeMessage", "welcome_message");
   const welcomeEnabled = readBoolean("welcomeEnabled", "welcome_enabled", "true");
@@ -3631,7 +3632,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const honeypotMessage = readField("honeypotMessage", "honeypot_message");
   const honeypotEnabled = readBoolean("honeypotEnabled", "honeypot_enabled", "false");
   const textValues = [
-    logChannelId, welcomeChannelId, welcomeMessage, farewellChannelId,
+    logChannelId, rosterChannelId, welcomeChannelId, welcomeMessage, farewellChannelId,
     farewellMessage, autoRoleId, honeypotChannelId, honeypotMessage,
   ];
   const booleanValues = [
@@ -3658,6 +3659,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   }
   for (const [field, channelId] of [
     ["logChannelId", logChannelId],
+    ["rosterChannelId", rosterChannelId],
     ["welcomeChannelId", welcomeChannelId],
     ["farewellChannelId", farewellChannelId],
     ["honeypotChannelId", honeypotChannelId],
@@ -3703,6 +3705,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const channelCache = new Map();
   for (const [field, channelId, label] of [
     ["logChannelId", logChannelId, "logs"],
+    ["rosterChannelId", rosterChannelId, "elenco"],
     ["welcomeChannelId", welcomeChannelId, "boas-vindas"],
     ["farewellChannelId", farewellChannelId, "despedida"],
     ["honeypotChannelId", honeypotChannelId, "honeypot"],
@@ -3723,7 +3726,10 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
       : label === "honeypot"
         ? PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory
           | PermissionFlagsBits.SendMessages | PermissionFlagsBits.ManageMessages
-        : PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages;
+        : label === "elenco"
+          ? PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory
+            | PermissionFlagsBits.SendMessages
+          : PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages;
     if (requiredPermissions && !permissions?.has(requiredPermissions)) {
       return res.status(400).json({ error: `O bot precisa de permissões de leitura e envio no canal de ${label}.` });
     }
@@ -3741,6 +3747,7 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   const updateSettings = db.transaction(() => {
     for (const [field, key, value] of [
       ["logChannelId", "log_channel_id", logChannelId],
+      ["rosterChannelId", "roster_channel_id", rosterChannelId],
       ["welcomeChannelId", "welcome_channel_id", welcomeChannelId],
       ["welcomeMessage", "welcome_message", welcomeMessage],
       ["welcomeEnabled", "welcome_enabled", welcomeEnabled],
@@ -3786,6 +3793,9 @@ app.patch("/api/settings", mutating, authenticateStaff("settings.manage"), async
   events.emit("update", { type: "settings" });
   if (submitted("honeypotEnabled") || submitted("honeypotChannelId") || submitted("honeypotMessage")) {
     events.emit("update", { type: "honeypot-settings" });
+  }
+  if (submitted("rosterChannelId")) {
+    events.emit("update", { type: "roster", action: "channel-settings" });
   }
   res.json({ ok: true });
 }));
