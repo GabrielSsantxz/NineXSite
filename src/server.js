@@ -3769,7 +3769,7 @@ app.get("/api/roster/discord-members", authenticateStaff("roster.manage"), async
       else throw error;
     }
   } else {
-    members = [...(await req.staff.guild.members.fetch({ query, limit: 10 })).values()];
+    members = [...(await req.staff.guild.members.search({ query, limit: 10, cache: false })).values()];
   }
   res.json({
     members: members.slice(0, 10).map((member) => ({
