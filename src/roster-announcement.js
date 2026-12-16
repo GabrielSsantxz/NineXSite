@@ -59,7 +59,7 @@ function groupText(group) {
   return `**${group.name} (${group.members.length})**\n${group.members.map((member) => `<@${member.discord_id}>`).join("\n")}`;
 }
 
-function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX", guildIconUrl = null) {
+function buildRosterAnnouncement(db, guildId, publicUrl, guildIconUrl = null) {
   if (!publicUrl) throw new Error("Configure PUBLIC_URL antes de publicar o elenco no Discord.");
   const groups = rosterGroups(db, guildId);
   const rosterUrl = new URL("/elenco", publicUrl).toString();
@@ -81,7 +81,6 @@ function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX", gu
   const header = new SectionBuilder()
     .addTextDisplayComponents(
       new TextDisplayBuilder().setContent("# <:imageremovebgpreview:1526372429960843354> Elenco NineX"),
-      new TextDisplayBuilder().setContent(`Lista oficial do servidor ${guildName}.`),
     );
   if (guildIconUrl) {
     header.setThumbnailAccessory(new ThumbnailBuilder({ media: { url: guildIconUrl } }));
@@ -166,7 +165,7 @@ async function syncRosterAnnouncement({ guild, db, publicUrl }) {
   }
 
   const guildIconUrl = guild.iconURL({ extension: "png", size: 128 });
-  const payload = buildRosterAnnouncement(db, guild.id, publicUrl, guild.name, guildIconUrl);
+  const payload = buildRosterAnnouncement(db, guild.id, publicUrl, guildIconUrl);
   if (messageId && messageChannelId === channelId) {
     const message = await fetchStoredMessage(guild, channelId, messageId);
     if (message) {

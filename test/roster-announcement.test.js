@@ -108,7 +108,7 @@ function readSetting(db, key) {
 test("builds a Components V2 roster with the website link and quiet member mentions", () => {
   const db = createDatabase();
   const payload = buildRosterAnnouncement(
-    db, "guild", "https://ninex.example", "NineX", "https://cdn.example/server-icon.png",
+    db, "guild", "https://ninex.example", "https://cdn.example/server-icon.png",
   );
   const components = payload.components[0].toJSON().components;
   const text = JSON.stringify(components);
@@ -124,6 +124,7 @@ test("builds a Components V2 roster with the website link and quiet member menti
   assert.match(text, /<@111111111111111111>/);
   assert.match(text, /<:imageremovebgpreview:1526372429960843354>/);
   assert.doesNotMatch(text, /\d+ integrantes?/);
+  assert.doesNotMatch(text, /Lista oficial do servidor NineX/);
   assert.equal(header.accessory.media.url, "https://cdn.example/server-icon.png");
   assert.equal(banner.items[0].media.url, "https://ninex.example/roster-banner.png");
   assert.equal(buttonIndex, bannerIndex + 1);
