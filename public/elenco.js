@@ -44,6 +44,40 @@ function roleChipsMarkup(roles = []) {
       : ""}`;
 }
 
+function socialIconMarkup(link) {
+  const label = String(link.label || "").toLowerCase();
+  const url = String(link.url || "").toLowerCase();
+  const host = url.replace(/^https?:\/\//, "").split(/[/?#]/, 1)[0].replace(/^www\./, "");
+  const hasLabel = (...labels) => labels.includes(label);
+  const hasUrl = (...domains) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  let platform = "link";
+  if (hasLabel("instagram", "insta", "ig") || hasUrl("instagram.com")) platform = "instagram";
+  else if (hasLabel("youtube", "yt") || hasUrl("youtube.com", "youtu.be")) platform = "youtube";
+  else if (hasLabel("tiktok", "tik tok") || hasUrl("tiktok.com")) platform = "tiktok";
+  else if (hasLabel("twitch") || hasUrl("twitch.tv")) platform = "twitch";
+  else if (hasLabel("x", "twitter") || hasUrl("x.com", "twitter.com")) platform = "x";
+  else if (hasLabel("discord") || hasUrl("discord.com", "discord.gg")) platform = "discord";
+  else if (hasLabel("spotify") || hasUrl("spotify.com")) platform = "spotify";
+  else if (hasLabel("github") || hasUrl("github.com")) platform = "github";
+  else if (hasLabel("linkedin") || hasUrl("linkedin.com")) platform = "linkedin";
+  else if (hasLabel("facebook", "fb") || hasUrl("facebook.com", "fb.com")) platform = "facebook";
+
+  const icons = {
+    instagram: '<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".7" fill="currentColor"/>',
+    youtube: '<rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="m10 9 5 3-5 3z"/>',
+    tiktok: '<path d="M14 4v10a3.5 3.5 0 1 1-3-3.46M14 7c1.2 1.5 2.8 2.2 4.5 2.2"/>',
+    twitch: '<path d="M5 3h16v13l-4 4h-4l-3 2v-2H5z"/><path d="M10 8v5M15 8v5"/>',
+    x: '<path d="m5 4 14 16M19 4 5 20"/>',
+    discord: '<path d="M7 7.5a15 15 0 0 1 10 0l2 9a12 12 0 0 1-4 2l-1-1.5h-4L9 18.5a12 12 0 0 1-4-2z"/><circle cx="9" cy="12" r=".8" fill="currentColor"/><circle cx="15" cy="12" r=".8" fill="currentColor"/>',
+    spotify: '<circle cx="12" cy="12" r="9"/><path d="M7 10c3.5-1 7.5-.6 10 1M8 13c2.8-.7 5.7-.3 8 1M9 16c2-.4 3.8-.1 5 .6"/>',
+    github: '<circle cx="12" cy="12" r="9"/><path d="m9 9-3 3 3 3M15 9l3 3-3 3"/>',
+    linkedin: '<path d="M5 9v10M5 5h.01M10 19v-6a4 4 0 0 1 8 0v6M10 10v9"/>',
+    facebook: '<path d="M14 21v-8h3l.5-4H14V7c0-1.2.4-2 2-2h1.7V1.5c-.8-.1-1.7-.2-2.7-.2-3 0-5 1.8-5 5V9H7v4h3v8z"/>',
+    link: '<path d="M10 13.5a4 4 0 0 0 5.7 0l2-2a4 4 0 0 0-5.7-5.7l-1.1 1.1M14 10.5a4 4 0 0 0-5.7 0l-2 2A4 4 0 0 0 12 18.2l1.1-1.1"/>',
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[platform]}</svg>`;
+}
+
 function renderRoster(data) {
   rosterMembers = data.members;
   rosterCategories = data.categories;
@@ -157,7 +191,7 @@ function renderProfile(member) {
   const extraRoles = member.discord.roles.filter((role) => role !== roleLabel);
   const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
   const socials = member.socialLinks.map((link) =>
-    `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
+    `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer" title="${escapeRosterHtml(link.label)}">${socialIconMarkup(link)}<span>${escapeRosterHtml(link.label)}</span></a>`).join("");
   const musicNote = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>';
   const music = member.music_url
     ? `<section class="roster-music" aria-label="Player musical">

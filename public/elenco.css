@@ -85,7 +85,8 @@
 .roster-modal-status.dnd::before { background: #ee6678; }
 .roster-modal-bio { margin: 13px 0 0; color: #b6b4bd; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .roster-socials { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
-.roster-socials a { padding: 5px 8px; border: 1px solid #ffffff10; border-radius: 6px; color: #c9c2d6; font-size: 10px; transition: border-color .18s, color .18s; }
+.roster-socials a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid #ffffff10; border-radius: 6px; color: #c9c2d6; font-size: 10px; transition: border-color .18s, color .18s; }
+.roster-socials svg { width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .roster-socials a:hover { border-color: #8b5cf65e; color: white; }
 .roster-music { display: grid; grid-template-columns: 42px minmax(0,1fr) 32px; align-items: center; gap: 10px; margin-top: 15px; padding: 12px 0 0; border-top: 1px solid #ffffff12; }
 .roster-album { display: grid; width: 42px; height: 42px; place-items: center; overflow: hidden; border-radius: 6px; color: #b9a2df; background: #1b1920; }
