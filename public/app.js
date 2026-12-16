@@ -1,4 +1,21 @@
 const app = document.querySelector("#app");
+document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    const search = document.querySelector("#global-search");
+    if (!search) return;
+    event.preventDefault();
+    search.focus();
+    search.select();
+  }
+});
+document.addEventListener("click", (event) => {
+  if (event.target.closest(".search-global")) return;
+  const search = document.querySelector("#global-search-results");
+  if (search) {
+    search.hidden = true;
+    document.querySelector("#global-search")?.setAttribute("aria-expanded", "false");
+  }
+});
 const STATS_REFRESH_INTERVAL = 30_000;
 const REPORT_UPLOAD_LIMITS = { files: 5, fileSize: 25 * 1024 * 1024, totalSize: 50 * 1024 * 1024 };
 const REPORT_UPLOAD_TYPES = new Set([
@@ -29,6 +46,7 @@ const iconPaths = {
   history: '<path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5m4-1v5l3 2"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h8"/>',
   ticket: '<path d="M2 9a3 3 0 0 0 0 6v3a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3a3 3 0 0 1 0-6V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2z"/><path d="M13 5v2m0 4v2m0 4v2"/>',
+  calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>',
   settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.5-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.9l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.5 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.5 1.7.7a8 8 0 0 1 1.7-1l.3-1.8h2.9l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.5-1.4 1.1a7 7 0 0 1 0 2z" transform="translate(-1 -1)"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.1 0l3-3A5 5 0 0 0 13 2.9l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.1 0l-3 3A5 5 0 0 0 11 21.1l1.7-1.7"/>',
   server: '<rect x="3" y="3" width="18" height="8" rx="2"/><rect x="3" y="13" width="18" height="8" rx="2"/><path d="M7 7h.01M7 17h.01m4-10h6m-6 10h6"/>',
@@ -58,12 +76,12 @@ const navGroups = [
   { heading: "GERAL", links: [["dashboard", "Dashboard", "grid", "dashboard.read"], ["statistics", "Estatísticas", "chart", "dashboard.read"]] },
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
   { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roster", "Gerenciar elenco", "users", "roster.manage"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
-  { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Atendimento de denúncias", "file", "reports.manage"]] },
-  { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
+  { heading: "SUPORTE", links: [["inbox", "Fila da equipe", "ticket", "site.access"], ["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Atendimento de denúncias", "file", "reports.manage"]] },
+  { heading: "COMUNICAÇÃO", links: [["events", "Eventos", "calendar", "settings.manage"], ["streams", "Transmissões", "monitor", "streams.view"]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
   { heading: "OPERAÇÕES", links: [["operations", "Operações avançadas", "shield", "settings.manage"]] },
   { heading: "CONFIGURAÇÃO", links: [["channels", "Canais e logs", "server", "settings.manage"], ["automation", "Automações", "bell", "settings.manage"]] },
-  { heading: "SISTEMA", links: [["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
+  { heading: "SISTEMA", links: [["health", "Saúde do sistema", "server", "settings.manage"], ["integration", "Bot e comandos", "link", "settings.manage"], ["server", "Servidor", "server", "settings.manage"], ["settings", "Segurança e acesso", "shield", "settings.manage"]] },
 ];
 
 const pageTitles = {
@@ -81,10 +99,13 @@ const pageTitles = {
   tickets: ["Central de suporte", "Atendimentos privados gerenciados pelo site."],
   appeals: ["Apelações", "Revise contestações de punições enviadas pelos membros."],
   reports: ["Atendimento de denúncias", "Converse com membros e acompanhe os relatos enviados ao servidor."],
+  inbox: ["Fila da equipe", "Pendências de tickets, apelações e denúncias em uma única fila."],
+  events: ["Eventos da comunidade", "Organize encontros, inscrições e avisos automáticos no Discord."],
   admin: ["Painel administrativo", "Resumo operacional e atalhos para as configurações principais."],
   channels: ["Canais e logs", "Escolha canais válidos para auditoria e organize os tickets."],
   automation: ["Automações", "Configure mensagens, proteção, cargos automáticos e anúncios agendados."],
   settings: ["Segurança e acesso", "Revise o estado de autenticação, sessões e controle de permissões."],
+  health: ["Saúde do sistema", "Verifique bot, banco de dados, permissões e tarefas agendadas."],
   integration: ["Bot e comandos", "Acompanhe a conexão e os comandos disponíveis no Discord."],
   server: ["Servidor", "Resumo das configurações e atividade da comunidade."],
   operations: ["Operações avançadas", "Watchlist, ações agendadas, notificações, auditoria e backups."],
@@ -154,6 +175,12 @@ const state = {
   reportAttachments: [],
   reportDraft: "",
   reportDraftId: null,
+  reportId: null,
+  reportStatus: "active",
+  inboxFilter: "all",
+  globalSearchResults: [],
+  globalSearchQuery: "",
+  globalSearchRequestId: 0,
   logs: [],
   eventSource: null,
   searchTimer: null,
@@ -350,7 +377,7 @@ function renderShell() {
     </aside>
     <main class="main">
       <header class="topbar"><div class="header-leading"><button class="mobile-menu" id="mobile-menu" aria-label="Abrir menu">${icon("menu")}</button><div class="topbar-context"><div class="workspace-chip"><span class="guild-avatar">${state.guild?.icon ? `<img src="${escapeHtml(state.guild.icon)}" alt="" width="30" height="30">` : initials(state.guild?.name)}</span><span class="workspace-copy"><strong>${escapeHtml(state.guild?.name || "Servidor Discord")}</strong><span>Servidor conectado</span></span></div><span class="topbar-divider"></span><div class="crumbs"><span>NineX</span>${icon("chevron")}<span class="crumb-current">${escapeHtml(pageTitles[state.page]?.[0] || "Dashboard")}</span></div></div></div>
-        <div class="top-actions"><a class="button small roster-public-link" href="/elenco">ELENCO ${icon("arrow")}</a><label class="search-global">${icon("search")}<input type="search" id="global-search" placeholder="Pesquisar membro..." autocomplete="off" aria-label="Pesquisar membros"></label><button class="header-icon" id="refresh" aria-label="Atualizar">${icon("refresh")}</button></div>
+        <div class="top-actions"><a class="button small roster-public-link" href="/elenco">ELENCO ${icon("arrow")}</a><label class="search-global">${icon("search")}<input type="search" id="global-search" placeholder="Buscar em tudo · Ctrl K" autocomplete="off" aria-label="Buscar em todo o painel" aria-controls="global-search-results" aria-expanded="false"><span class="search-shortcut">Ctrl K</span><div class="global-search-results" id="global-search-results" role="listbox" hidden></div></label><button class="header-icon" id="refresh" aria-label="Atualizar">${icon("refresh")}</button></div>
       </header>
       <section class="page" id="page-content"><div class="loading-lines"><span></span><span></span><span></span></div></section>
     </main>
@@ -364,20 +391,114 @@ function renderShell() {
   document.querySelector("#refresh").addEventListener("click", () => renderPage());
   document.querySelector("#logout").addEventListener("click", logout);
   const search = document.querySelector("#global-search");
-  search.value = state.memberSearch;
+  const searchResults = document.querySelector("#global-search-results");
+  search.value = state.globalSearchQuery;
   search.addEventListener("input", () => {
-    state.memberSearch = search.value;
+    state.globalSearchQuery = search.value;
     clearTimeout(state.searchTimer);
-    state.searchTimer = setTimeout(() => {
-      if (state.memberSearch.trim().length >= 2) {
-        state.page = "members";
-        history.replaceState(null, "", "#members");
-        renderShell();
-        document.querySelector("#member-search").value = state.memberSearch;
+    const query = search.value.trim();
+    const requestId = ++state.globalSearchRequestId;
+    state.searchTimer = setTimeout(async () => {
+      if (query.length < 2) {
+        state.globalSearchResults = [];
+        renderGlobalSearchResults(searchResults, query);
+        return;
+      }
+      try {
+        const data = await api(`/api/search?q=${encodeURIComponent(query)}`);
+        if (requestId !== state.globalSearchRequestId || !search.isConnected) return;
+        state.globalSearchResults = data.results;
+        renderGlobalSearchResults(searchResults, query);
+      } catch (error) {
+        if (requestId !== state.globalSearchRequestId || !search.isConnected) return;
+        searchResults.innerHTML = `<div class="global-search-message">${escapeHtml(error.message)}</div>`;
+        searchResults.hidden = false;
+        search.setAttribute("aria-expanded", "true");
       }
     }, 350);
   });
+  search.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      searchResults.hidden = true;
+      search.setAttribute("aria-expanded", "false");
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      searchResults.querySelector("[data-search-result]")?.click();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      searchResults.querySelector("[data-search-result]")?.focus();
+    }
+  });
+  searchResults.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-search-result]");
+    if (!item) return;
+    const result = state.globalSearchResults[Number(item.dataset.searchResult)];
+    if (result) openGlobalSearchResult(result);
+  });
   renderPage();
+}
+
+function renderGlobalSearchResults(holder, query) {
+  const matchingPages = Object.entries(pageTitles)
+    .filter(([id, [title, subtitle]]) => hasPermission(
+      navGroups.flatMap((group) => group.links).find((link) => link[0] === id)?.[3],
+    ) && `${title} ${subtitle}`.toLocaleLowerCase("pt-BR").includes(query.toLocaleLowerCase("pt-BR")))
+    .slice(0, 3)
+    .map(([id, [title, subtitle]]) => ({ type: "page", page: id, title, subtitle }));
+  state.globalSearchResults = [...matchingPages, ...state.globalSearchResults.filter((item) => item.type !== "page")].slice(0, 10);
+  if (!state.globalSearchResults.length) {
+    holder.innerHTML = '<div class="global-search-message">Nenhum resultado encontrado.</div>';
+  } else {
+    const typeLabels = {
+      page: "Página",
+      member: "Membro",
+      moderation: "Moderação",
+      ticket: "Ticket",
+      appeal: "Apelação",
+      report: "Denúncia",
+      event: "Evento",
+    };
+    holder.innerHTML = state.globalSearchResults.map((item, index) => `<button type="button" class="global-search-result" role="option" data-search-result="${index}">
+      <span class="global-search-result-icon">${icon(item.type === "member" ? "users" : item.type === "page" ? "grid" : item.type === "event" ? "calendar" : "file")}</span>
+      <span class="global-search-result-copy"><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.subtitle || typeLabels[item.type])}</small></span>
+      <span class="global-search-result-type">${typeLabels[item.type] || "Resultado"}</span>
+    </button>`).join("");
+  }
+  holder.hidden = false;
+  holder.parentElement.querySelector("#global-search").setAttribute("aria-expanded", "true");
+}
+
+function openGlobalSearchResult(result) {
+  state.globalSearchQuery = "";
+  if (result.type === "page") {
+    navigate(result.page);
+    return;
+  }
+  if (result.type === "member") {
+    state.memberSearch = result.id;
+    navigate("members");
+  } else if (result.type === "moderation") {
+    if (hasPermission("members.read")) {
+      state.memberSearch = result.targetId;
+      navigate("members");
+    } else {
+      navigate("history");
+    }
+  } else if (result.type === "ticket") {
+    state.ticketStatus = result.status || "open";
+    state.selectedTicketId = Number(result.id);
+    navigate("tickets");
+  } else if (result.type === "appeal") {
+    state.appealStatus = result.status || "pending";
+    state.appealSearch = result.memberId || String(result.id);
+    navigate("appeals");
+  } else if (result.type === "report") {
+    state.reportStatus = result.status || "active";
+    state.reportId = Number(result.id);
+    navigate("reports");
+  } else if (result.type === "event") {
+    navigate("events");
+  }
 }
 
 function updateSidebarBotStatus() {
@@ -1855,6 +1976,182 @@ async function renderTicketSettings() {
   }));
 }
 
+async function renderInbox() {
+  const data = await api("/api/support/queue");
+  const filters = [
+    ["all", "Tudo"],
+    ["ticket", "Tickets"],
+    ["appeal", "Apelações"],
+    ["report", "Denúncias"],
+  ];
+  const visible = state.inboxFilter === "all"
+    ? data.items
+    : data.items.filter((item) => item.type === state.inboxFilter);
+  const labels = { ticket: "Ticket", appeal: "Apelação", report: "Denúncia" };
+  const icons = { ticket: "ticket", appeal: "alert", report: "file" };
+  const rows = visible.map((item) => {
+    const canClaim = !item.assigneeId && (
+      item.type === "ticket"
+      || (item.type === "appeal" && data.permissions.appealAssignment)
+      || item.type === "report"
+    );
+    return `<article class="support-queue-item ${item.overdue ? "overdue" : ""}">
+    <span class="activity-bullet">${icon(icons[item.type])}</span>
+    <div class="support-queue-copy"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.subtitle)} · ${labels[item.type]}${item.assignee ? ` · ${escapeHtml(item.assignee)}` : " · sem responsável"}</span></div>
+    <span class="badge ${item.overdue ? "red" : item.priority === "urgent" ? "amber" : ""}">${item.overdue ? `Fora do SLA · ${item.slaMinutes} min` : escapeHtml(item.status)}</span>
+    <span class="activity-time">${timeAgo(item.waitingSince)}</span>
+    ${canClaim ? `<button class="button small" type="button" data-inbox-claim="${item.type}" data-id="${item.id}">Assumir</button>` : ""}
+    <button class="button small" type="button" data-inbox-open="${item.type}" data-id="${item.id}">Abrir</button>
+  </article>`;
+  }).join("");
+  const total = Object.values(data.totals).reduce((sum, value) => sum + value, 0);
+  document.querySelector("#page-content").innerHTML = `${pageHeading("inbox", `<button class="button" id="inbox-refresh">${icon("refresh")}Atualizar</button>`)}
+    <div class="stats-grid">
+      <article class="card stat-card"><div class="stat-top"><span>Pendências</span>${icon("ticket")}</div><strong class="stat-value">${formatNumber(total)}</strong><div class="stat-foot">Casos aguardando a equipe</div></article>
+      <article class="card stat-card"><div class="stat-top"><span>Tickets</span>${icon("ticket")}</div><strong class="stat-value">${formatNumber(data.totals.tickets)}</strong><div class="stat-foot">${data.permissions.tickets ? "Acesso autorizado" : "Sem permissão"}</div></article>
+      <article class="card stat-card"><div class="stat-top"><span>Apelações</span>${icon("alert")}</div><strong class="stat-value">${formatNumber(data.totals.appeals)}</strong><div class="stat-foot">${data.permissions.appeals ? "Acesso autorizado" : "Sem permissão"}</div></article>
+      <article class="card stat-card"><div class="stat-top"><span>Denúncias</span>${icon("file")}</div><strong class="stat-value">${formatNumber(data.totals.reports)}</strong><div class="stat-foot">${data.permissions.reports ? "Acesso autorizado" : "Sem permissão"}</div></article>
+    </div>
+    <div class="toolbar" style="margin-top:16px">${filters.map(([id, label]) => `<button class="button ${state.inboxFilter === id ? "primary" : ""}" type="button" data-inbox-filter="${id}">${label}</button>`).join("")}<span class="subtle-copy">Itens mais antigos e fora do prazo aparecem primeiro.</span></div>
+    <section class="support-queue-list">${rows || emptyState(total ? "Nenhuma pendência neste filtro" : "Fila em dia", total ? "Escolha outra categoria para continuar." : "Não há tickets, apelações ou denúncias aguardando a equipe.", "check")}</section>`;
+  document.querySelector("#inbox-refresh").addEventListener("click", renderInbox);
+  document.querySelectorAll("[data-inbox-filter]").forEach((button) => button.addEventListener("click", () => {
+    state.inboxFilter = button.dataset.inboxFilter;
+    renderInbox();
+  }));
+  document.querySelectorAll("[data-inbox-open]").forEach((button) => button.addEventListener("click", () => {
+    const id = Number(button.dataset.id);
+    if (button.dataset.inboxOpen === "ticket") {
+      state.ticketStatus = "open";
+      state.selectedTicketId = id;
+      navigate("tickets");
+    } else if (button.dataset.inboxOpen === "appeal") {
+      state.appealStatus = "pending";
+      state.appealSearch = String(id);
+      navigate("appeals");
+    } else {
+      state.reportStatus = "active";
+      state.reportId = id;
+      navigate("reports");
+    }
+  }));
+  document.querySelectorAll("[data-inbox-claim]").forEach((button) => button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      if (button.dataset.inboxClaim === "ticket") {
+        await api(`/api/tickets/${button.dataset.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ operation: "claim" }),
+        });
+      } else if (button.dataset.inboxClaim === "appeal") {
+        await api(`/api/appeals/${button.dataset.id}/assignment`, {
+          method: "PATCH",
+          body: JSON.stringify({ assigneeId: state.user.id }),
+        });
+      } else {
+        await api(`/api/report-tickets/${button.dataset.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ operation: "claim" }),
+        });
+      }
+      toast("Atendimento atribuído a você.");
+      renderInbox();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+}
+
+async function renderHealth() {
+  const data = await api("/api/operations/health");
+  const iconForStatus = (status) => status === "ok" ? "check" : status === "error" ? "close" : "alert";
+  const size = (bytes) => `${formatNumber(Math.round(bytes / 1024))} KB`;
+  const checkpoints = data.checkpoints || {};
+  const lastRestoreCheck = checkpoints.backup_restore_test
+    ? formatDate(checkpoints.backup_restore_test) : "Ainda não validado";
+  document.querySelector("#page-content").innerHTML = `${pageHeading("health", `<button class="button" id="health-refresh">${icon("refresh")}Atualizar</button>`)}
+    <div class="health-grid">${data.checks.map((check) => `<article class="card health-check ${check.status}">
+      <span class="health-check-icon">${icon(iconForStatus(check.status))}</span><div><strong>${escapeHtml(check.label)}</strong><p>${escapeHtml(check.detail)}</p></div>
+      <span class="badge ${check.status === "ok" ? "green" : check.status === "error" ? "red" : "amber"}">${check.status === "ok" ? "Operacional" : check.status === "error" ? "Falha" : "Atenção"}</span>
+    </article>`).join("")}</div>
+    <div class="admin-module-grid" style="margin-top:14px">
+      <article class="card content-card"><h2 class="section-title">Banco e processo</h2>
+        <div class="log-line"><strong>SQLite</strong><span class="badge ${data.database.quickCheck === "ok" ? "green" : "red"}">${escapeHtml(data.database.quickCheck || "indisponível")}</span></div>
+        <div class="log-line"><strong>Banco principal</strong><span>${size(data.database.sizeBytes)}</span></div>
+        <div class="log-line"><strong>Journal WAL</strong><span>${size(data.database.walBytes)}</span></div>
+        <div class="log-line"><strong>Tempo ativo</strong><span>${formatNumber(Math.floor(data.uptimeSeconds / 3600))} h</span></div>
+        <div class="log-line"><strong>Última verificação</strong><span>${formatDate(data.checkedAt)}</span></div>
+      </article>
+      <article class="card content-card"><h2 class="section-title">Backups e tarefas</h2>
+        <div class="log-line"><strong>Último teste de restauração</strong><span>${escapeHtml(lastRestoreCheck)}</span></div>
+        <div class="log-line"><strong>Moderações vencidas</strong><span>${formatNumber(data.jobs.dueModeration)}</span></div>
+        <div class="log-line"><strong>Anúncios vencidos</strong><span>${formatNumber(data.jobs.dueAnnouncements)}</span></div>
+        <div class="log-line"><strong>Lembretes de evento com falha</strong><span>${formatNumber(data.jobs.failedEventReminders)}</span></div>
+        <div class="admin-quick-actions"><button class="button" data-go="operations">Abrir operações e backups ${icon("arrow")}</button></div>
+      </article>
+    </div>`;
+  document.querySelector("#health-refresh").addEventListener("click", renderHealth);
+}
+
+async function renderCommunityEvents() {
+  const [data, channels] = await Promise.all([
+    api("/api/community/events/admin"),
+    api("/api/admin/channels"),
+  ]);
+  const dateValue = (offsetMs) => {
+    const date = new Date(Date.now() + offsetMs);
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+    return local.toISOString().slice(0, 16);
+  };
+  const rows = data.events.map((item) => `<article class="event-admin-item">
+    <div><strong>${escapeHtml(item.title)} <span class="badge ${item.status === "scheduled" ? "green" : ""}">${item.status === "scheduled" ? "Agendado" : "Cancelado"}</span></strong>
+      <p>${formatDate(item.starts_at)} · ${formatNumber(item.attendee_count)} inscritos${item.capacity ? ` / ${item.capacity}` : ""}${item.location ? ` · ${escapeHtml(item.location)}` : ""}</p>
+      ${item.announcement_error ? `<p class="subtle-copy">${escapeHtml(item.announcement_error)}</p>` : ""}
+    </div>${item.status === "scheduled" ? `<button class="button small danger" type="button" data-event-cancel="${item.id}">Cancelar evento</button>` : ""}
+  </article>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("events", `<a class="button" href="/events" target="_blank" rel="noopener noreferrer">Abrir agenda pública ${icon("arrow")}</a>`)}
+    <div class="admin-module-grid">
+      <section class="card content-card"><div class="card-heading"><div><h2>Criar evento</h2><p>As inscrições ficam disponíveis na agenda pública da comunidade.</p></div></div>
+        <form id="community-event-form" class="settings-form">
+          <label class="field"><span>Nome do evento</span><input class="input" name="title" minlength="3" maxlength="100" required placeholder="Ex.: Noite de jogos"></label>
+          <label class="field"><span>Descrição</span><textarea class="textarea" name="description" maxlength="3000" placeholder="O que vai acontecer?"></textarea></label>
+          <div class="two-column"><label class="field"><span>Início</span><input class="input" name="startsAt" type="datetime-local" min="${dateValue(60_000)}" value="${dateValue(24 * 60 * 60_000)}" required></label>
+            <label class="field"><span>Encerramento (opcional)</span><input class="input" name="endsAt" type="datetime-local"></label></div>
+          <div class="two-column"><label class="field"><span>Local ou canal</span><input class="input" name="location" maxlength="120" placeholder="Ex.: Sala principal"></label>
+            <label class="field"><span>Limite de participantes</span><input class="input" name="capacity" type="number" min="2" max="500" placeholder="Sem limite"></label></div>
+          <label class="field"><span>Anúncio e lembrete no Discord</span><select class="select" name="channelId"><option value="">Não publicar no Discord</option>${channels.textChannels.map((channel) => `<option value="${escapeHtml(channel.id)}">#${escapeHtml(channel.name)}</option>`).join("")}</select><small>O anúncio é enviado ao criar o evento; um lembrete será enviado até uma hora antes.</small></label>
+          <button class="button primary" type="submit">Publicar evento</button>
+        </form>
+      </section>
+      <section class="card content-card"><div class="card-heading"><div><h2>Agenda cadastrada</h2><p>Inscrições e avisos sincronizados com o Discord.</p></div><span class="badge purple">${data.events.length} eventos</span></div>
+        <div class="event-admin-list">${rows || emptyState("Agenda vazia", "Crie um evento para começar.", "calendar")}</div>
+      </section>
+    </div>`;
+  document.querySelector("#community-event-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/community/events", { method: "POST", body: JSON.stringify({
+        title: values.get("title"),
+        description: values.get("description"),
+        startsAt: new Date(values.get("startsAt")).toISOString(),
+        endsAt: values.get("endsAt") ? new Date(values.get("endsAt")).toISOString() : "",
+        location: values.get("location"),
+        capacity: values.get("capacity"),
+        channelId: values.get("channelId"),
+      }) });
+      toast(result.announcementWarning || "Evento publicado.", result.announcementWarning ? "error" : "success");
+      renderCommunityEvents();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelectorAll("[data-event-cancel]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Cancelar este evento? As inscrições serão encerradas.")) return;
+    try {
+      await api(`/api/community/events/${button.dataset.eventCancel}`, { method: "DELETE" });
+      toast("Evento cancelado.");
+      renderCommunityEvents();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+}
+
 async function renderStaffActivity() {
   const data = await api("/api/staff-activity");
   const leaders = data.activity.map((item, index) => `<div class="log-line"><div class="staff-activity-person"><span class="badge purple">${index + 1}</span><strong>${escapeHtml(item.actor_tag)}</strong><span class="subtle-copy">${escapeHtml(item.actor_id)}</span></div><span class="badge">${formatNumber(item.actions)} ações</span></div>`).join("");
@@ -2305,7 +2602,7 @@ async function renderReports() {
   const ticketList = reports.map((report) => `<button type="button" class="report-ticket-item ${Number(report.id) === state.reportId ? "active" : ""}" data-report-open="${report.id}">
     <span class="report-ticket-top"><strong>Denúncia #${report.id}</strong><span class="badge ${report.conversation_status === "closed" ? "" : "green"}">${report.conversation_status === "closed" ? "Encerrado" : "Em andamento"}</span></span>
     <span class="report-ticket-target">Sobre ${escapeHtml(report.target_tag || "membro")}</span>
-    <span class="report-ticket-preview">${escapeHtml(report.reporter_tag)} · ${escapeHtml(report.last_message || "Sem mensagens")}</span>
+    <span class="report-ticket-preview">${escapeHtml(report.reporter_tag)} · ${report.assignee_tag ? `responsável ${escapeHtml(report.assignee_tag)} · ` : "sem responsável · "}${escapeHtml(report.last_message || "Sem mensagens")}</span>
     <time>${formatDate(report.updated_at)}</time>
   </button>`).join("");
   const thread = detail ? detail.messages.map((message) => `<div class="report-chat-row ${message.author_type === "staff" ? "own" : ""}">
@@ -2328,7 +2625,7 @@ async function renderReports() {
     <div class="report-inbox-layout">
       <aside class="card report-inbox-list">${ticketList || emptyState("Fila vazia", "Não há atendimentos nesta categoria.", "file")}</aside>
       <section class="card report-staff-thread">
-        ${detail ? `<header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar reporter">${initials(detail.report.reporter_tag)}</span><div><span class="eyebrow">ATENDIMENTO #${detail.report.id}</span><h2>Sobre ${escapeHtml(detail.report.target_tag || "membro")}</h2><p>${escapeHtml(detail.report.reporter_tag)} · ${escapeHtml(detail.report.reporter_id)}</p></div></div><div class="report-staff-thread-actions"><span class="badge ${isClosed ? "" : "green"}">${isClosed ? "Encerrado" : "Em andamento"}</span>${isClosed ? `<button class="button small" data-report-action="reopen">Reabrir</button>` : `<button class="button small danger" data-report-action="close">Encerrar</button>`}</div></header>
+        ${detail ? `<header class="report-thread-header"><div class="report-chat-contact"><span class="report-chat-avatar reporter">${initials(detail.report.reporter_tag)}</span><div><span class="eyebrow">ATENDIMENTO #${detail.report.id}</span><h2>Sobre ${escapeHtml(detail.report.target_tag || "membro")}</h2><p>${escapeHtml(detail.report.reporter_tag)} · ${escapeHtml(detail.report.reporter_id)} · ${detail.report.assignee_tag ? `responsável ${escapeHtml(detail.report.assignee_tag)}` : "sem responsável"}</p></div></div><div class="report-staff-thread-actions"><span class="badge ${isClosed ? "" : "green"}">${isClosed ? "Encerrado" : "Em andamento"}</span>${isClosed ? `<button class="button small" data-report-action="reopen">Reabrir</button>` : `<button class="button small danger" data-report-action="close">Encerrar</button>`}</div></header>
           ${detail.report.evidence_url ? `<a class="report-evidence-link" href="${escapeHtml(detail.report.evidence_url)}" target="_blank" rel="noopener noreferrer">Abrir evidência externa</a>` : ""}
           <div id="report-staff-conversation" class="report-conversation">${thread || emptyState("Conversa vazia", "As mensagens aparecerão aqui.", "file")}</div>
           ${isClosed ? `<div class="report-closed-note">Atendimento encerrado. Reabra para continuar respondendo.</div>` : `<form id="report-staff-reply" class="report-reply-form"><textarea class="textarea" id="staff-report-message" name="message" maxlength="4000" placeholder="Escreva uma mensagem para o membro..." aria-label="Mensagem para o membro"></textarea><div class="report-reply-controls"><button type="button" class="report-attach-button" id="staff-report-files-trigger"><span aria-hidden="true">+</span> Anexar arquivos</button><input id="staff-report-files" type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,video/mp4,video/quicktime,video/webm" multiple hidden><span class="subtle-copy">Arraste anexos · Enter envia · Shift+Enter quebra linha</span><button class="button primary" type="submit">Enviar</button></div><div id="staff-report-file-list" class="report-file-list"></div></form>`}`
@@ -2786,6 +3083,7 @@ async function renderOperations() {
       <button class="button" data-operation-modal="risk">Calcular risco</button>
       <button class="button" data-operation-modal="assistant">Assistente</button>
       <a class="button" href="/api/operations/backup" target="_blank" rel="noopener noreferrer">Exportar dados</a>
+      <button class="button" id="backup-restore" type="button">Validar / restaurar backup</button>
     </div>
     <div class="admin-module-grid operations-grid">
       <article class="card content-card"><h2>Próximas ações</h2><p class="section-caption">Agenda ativa.</p><div class="admin-channel-list">${scheduled || emptyState("Sem ações", "Nenhuma ação está programada.", "clock")}</div></article>
@@ -2795,6 +3093,7 @@ async function renderOperations() {
     </div>`;
   document.querySelectorAll("[data-operation-modal]").forEach((button) =>
     button.addEventListener("click", () => openOperationModal(button.dataset.operationModal)));
+  document.querySelector("#backup-restore").addEventListener("click", beginBackupRestore);
   document.querySelectorAll("[data-scheduled-cancel]").forEach((button) => button.addEventListener("click", async () => {
     await api(`/api/operations/scheduled/${button.dataset.scheduledCancel}`, { method: "DELETE" });
     renderOperations();
@@ -2807,6 +3106,48 @@ async function renderOperations() {
     await api("/api/operations/notifications/read", { method: "POST" });
     renderOperations();
   });
+}
+
+function beginBackupRestore() {
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = ".json,application/json";
+  fileInput.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    const upload = new FormData();
+    upload.set("backup", file, file.name);
+    try {
+      const preview = await api("/api/operations/backup/verify", { method: "POST", body: upload });
+      const rows = Object.entries(preview.tables)
+        .filter(([, counts]) => counts.total > 0)
+        .map(([table, counts]) => `<div class="log-line"><strong>${escapeHtml(table)}</strong><span>${formatNumber(counts.total - counts.existing)} novos · ${formatNumber(counts.existing)} existentes</span></div>`)
+        .join("");
+      showModal(`<div class="modal-head"><div><h2>Restaurar backup NineX</h2><p>O teste de restauração isolado foi concluído.</p></div><button class="icon-button" data-close-modal aria-label="Fechar">${icon("close")}</button></div>
+        <div class="backup-preview"><p><strong>Arquivo:</strong> ${escapeHtml(file.name)}</p><p><strong>Exportado em:</strong> ${escapeHtml(formatDate(preview.exportedAt))}</p><p><strong>Registros:</strong> ${formatNumber(preview.totalRows)} · ${formatNumber(preview.restoreTest.inserted)} restaurados no teste.</p><div class="backup-preview-tables">${rows || '<p class="subtle-copy">O backup não contém registros para importar.</p>'}</div>
+        <p class="subtle-copy">A importação adiciona somente registros ausentes e mantém o conteúdo atual. Sessões, tokens de webhooks e arquivos de anexos/mídia não fazem parte do backup.</p>
+        <label class="backup-confirm"><input id="backup-restore-confirmation" type="checkbox"><span>Confirmo que quero mesclar este backup com os dados atuais.</span></label>
+        <div class="modal-foot"><button class="button" type="button" data-close-modal>Cancelar</button><button class="button primary" id="backup-restore-submit" type="button" disabled>Restaurar registros</button></div></div>`);
+      const checkbox = document.querySelector("#backup-restore-confirmation");
+      const submit = document.querySelector("#backup-restore-submit");
+      checkbox.addEventListener("change", () => { submit.disabled = !checkbox.checked; });
+      submit.addEventListener("click", async () => {
+        submit.disabled = true;
+        try {
+          const result = await api("/api/operations/backup/restore", { method: "POST", body: upload });
+          closeModal();
+          toast(`Backup mesclado: ${formatNumber(result.inserted)} registros restaurados; ${formatNumber(result.skipped)} já existiam.`);
+          renderOperations();
+        } catch (error) {
+          submit.disabled = false;
+          toast(error.message, "error");
+        }
+      });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+  fileInput.click();
 }
 
 function openOperationModal(kind) {
@@ -2918,12 +3259,15 @@ async function renderPage() {
     else if (page === "roster") await renderRosterAdmin();
     else if (page === "roles") await renderRoles();
     else if (page === "tickets") await renderTickets();
+    else if (page === "inbox") await renderInbox();
     else if (page === "appeals") await renderAppeals();
     else if (page === "reports") await renderReports();
+    else if (page === "events") await renderCommunityEvents();
     else if (page === "admin") await renderAdminOverview();
     else if (page === "channels") await renderChannels();
     else if (page === "automation") await renderAutomation();
     else if (page === "settings") await renderSettings();
+    else if (page === "health") await renderHealth();
     else if (page === "integration") await renderIntegration();
     else if (page === "server") await renderServer();
     else if (page === "operations") await renderOperations();
@@ -3645,6 +3989,8 @@ async function start() {
       }
       if (state.page === "appeals" && update.type === "appeal") renderAppeals();
       if (state.page === "reports" && update.type === "report") renderReports();
+      if (state.page === "inbox" && ["ticket", "appeal", "report"].includes(update.type)) renderInbox();
+      if (state.page === "events" && update.type === "community-event") renderCommunityEvents();
       if (state.page === "automation" && update.type === "announcements") renderAutomation();
       if (["punishments", "history", "logs"].includes(state.page)) renderLogs(state.page);
       if (state.page === "activity" && ["ticket", "moderation", "member", "appeal", "report"].includes(update.type)) renderStaffActivity();

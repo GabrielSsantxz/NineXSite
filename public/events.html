@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#08080b">
+    <meta name="description" content="Agenda de eventos e inscrições da comunidade NineX.">
+    <title>Eventos — NineX</title>
+    <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/events.css?v=1">
+  </head>
+  <body>
+    <header class="events-header">
+      <a class="events-brand" href="/events"><img src="/ninex-logo.png?v=3" alt=""><span>NineX <small>COMUNIDADE</small></span></a>
+      <nav aria-label="Navegação principal">
+        <a href="/events" aria-current="page">Eventos</a>
+        <a href="/comunicacao">NineX Live</a>
+        <a href="/elenco">Elenco</a>
+      </nav>
+      <a class="login-link" id="login-link" href="/auth/discord?next=%2Fevents">Entrar com Discord</a>
+    </header>
+    <main class="events-main">
+      <section class="events-hero">
+        <span class="events-eyebrow">AGENDA DA COMUNIDADE</span>
+        <h1>Momentos para<br><span>estarmos juntos.</span></h1>
+        <p>Encontre os próximos eventos da NineX, confirme sua presença e receba os avisos no Discord.</p>
+        <div class="events-meta"><span class="live-dot"></span><span id="event-count">Carregando agenda</span></div>
+      </section>
+      <section class="events-section" aria-labelledby="upcoming-title">
+        <div class="events-section-heading">
+          <div><span class="events-eyebrow">PRÓXIMOS ENCONTROS</span><h2 id="upcoming-title">Agenda</h2></div>
+          <p>Os horários são exibidos no seu fuso local.</p>
+        </div>
+        <div id="events-list" class="events-list" aria-live="polite">
+          <article class="event-loading"><span></span><span></span><span></span></article>
+        </div>
+      </section>
+      <p class="events-notice" id="events-notice" role="status"></p>
+    </main>
+    <footer class="events-footer"><span>NineX · Comunidade</span><a href="/">Painel da equipe</a></footer>
+    <script src="/events.js?v=1" defer></script>
+  </body>
+</html>

@@ -35,9 +35,16 @@ const {
   setTicketStatus,
 } = require("./tickets");
 const { auditCsv, getAuditDateRange, persistRolePermissions } = require("./admin");
+const {
+  exportGuildBackup,
+  previewGuildBackup,
+  restoreGuildBackup,
+  verifyGuildBackup,
+} = require("./backups");
 const { AppealFilterError, getAppealMetrics, listAppeals, parseAppealFilters } = require("./appeals");
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
+const { normalizeEventInput, setEventRsvp } = require("./community-events");
 const {
   isValidRosterAudio,
   parseDiscordMessageLink,
@@ -88,6 +95,11 @@ const ROSTER_AUDIO_DIRECTORY = path.join(path.dirname(db.name), "roster-audio");
 const ROSTER_IMAGE_DIRECTORY = path.join(path.dirname(db.name), "roster-images");
 const MAX_ROSTER_AUDIO_FILE_SIZE = 20 * 1024 * 1024;
 const MAX_ROSTER_IMAGE_FILE_SIZE = 5 * 1024 * 1024;
+const MAX_BACKUP_FILE_SIZE = 20 * 1024 * 1024;
+const backupUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_BACKUP_FILE_SIZE, files: 1 },
+});
 const ROSTER_AUDIO_MIME_TYPES = new Set([
   "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg",
   "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/x-flac",
@@ -96,6 +108,11 @@ const ROSTER_IMAGE_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"
 
 db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE left_at IS NULL").run();
 db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE status = 'active' AND broadcaster_id IS NOT NULL").run();
+db.prepare(`
+  UPDATE community_events SET reminder_status = 'failed',
+    announcement_error = 'O processo reiniciou durante o envio; revise o evento manualmente.'
+  WHERE reminder_status = 'sending'
+`).run();
 fs.mkdirSync(REPORT_ATTACHMENT_DIRECTORY, { recursive: true });
 fs.mkdirSync(APPEAL_ATTACHMENT_DIRECTORY, { recursive: true });
 fs.mkdirSync(TICKET_ATTACHMENT_DIRECTORY, { recursive: true });
@@ -839,6 +856,19 @@ function requireStaff(permission) {
   };
 }
 
+function receiveBackupFile(req, res, next) {
+  backupUpload.single("backup")(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const tooLarge = error.code === "LIMIT_FILE_SIZE";
+      return res.status(tooLarge ? 413 : 400).json({
+        error: tooLarge ? "O arquivo de backup excede 20 MB." : "Envie somente um arquivo de backup.",
+      });
+    }
+    return next(error);
+  });
+}
+
 const authenticateStaff = (permission) => asyncRoute(async (req, res, next) => {
   return requireStaff(permission)(req, res, next);
 });
@@ -953,6 +983,104 @@ app.get("/api/status", (_req, res) => {
   });
 });
 
+app.get("/api/operations/health", authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const guildId = req.staff.guild.id;
+  const quickCheck = db.pragma("quick_check")[0]?.quick_check;
+  const dbBytes = fs.statSync(db.name).size;
+  const walPath = `${db.name}-wal`;
+  const walBytes = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+  const botMember = req.staff.guild.members.me;
+  const requiredBotPermissions = [
+    ["Ver registro de auditoria", PermissionFlagsBits.ViewAuditLog],
+    ["Banir membros", PermissionFlagsBits.BanMembers],
+    ["Expulsar membros", PermissionFlagsBits.KickMembers],
+    ["Aplicar timeout", PermissionFlagsBits.ModerateMembers],
+    ["Gerenciar canais", PermissionFlagsBits.ManageChannels],
+    ["Gerenciar webhooks", PermissionFlagsBits.ManageWebhooks],
+    ["Ler histórico de mensagens", PermissionFlagsBits.ReadMessageHistory],
+    ["Enviar mensagens", PermissionFlagsBits.SendMessages],
+  ];
+  const missingBotPermissions = requiredBotPermissions
+    .filter(([, permission]) => !botMember?.permissions.has(permission))
+    .map(([label]) => label);
+  const jobs = {
+    failedModeration: db.prepare(
+      "SELECT COUNT(*) AS count FROM scheduled_moderation WHERE guild_id = ? AND status = 'failed'",
+    ).get(guildId).count,
+    failedAnnouncements: db.prepare(
+      "SELECT COUNT(*) AS count FROM scheduled_announcements WHERE guild_id = ? AND status = 'failed'",
+    ).get(guildId).count,
+    failedStreams: db.prepare(
+      "SELECT COUNT(*) AS count FROM stream_schedules WHERE guild_id = ? AND status = 'failed'",
+    ).get(guildId).count,
+    failedEventReminders: db.prepare(
+      "SELECT COUNT(*) AS count FROM community_events WHERE guild_id = ? AND reminder_status = 'failed'",
+    ).get(guildId).count,
+    dueModeration: db.prepare(`
+      SELECT COUNT(*) AS count FROM scheduled_moderation
+      WHERE guild_id = ? AND status = 'pending' AND execute_at <= datetime('now')
+    `).get(guildId).count,
+    dueAnnouncements: db.prepare(`
+      SELECT COUNT(*) AS count FROM scheduled_announcements
+      WHERE guild_id = ? AND status = 'pending' AND send_at <= datetime('now')
+    `).get(guildId).count,
+  };
+  const checkpoints = Object.fromEntries(db.prepare(`
+    SELECT checkpoint, completed_at FROM operational_checkpoints WHERE guild_id = ?
+  `).all(guildId).map((row) => [row.checkpoint, row.completed_at]));
+  const backupVerifiedAt = checkpoints.backup_restore_test;
+  const backupStatus = backupVerifiedAt ? "ok" : "warning";
+  const backupDetail = backupVerifiedAt
+    ? `Restauração isolada verificada em ${backupVerifiedAt}.`
+    : checkpoints.backup_export
+      ? `Último backup exportado em ${checkpoints.backup_export}; restauração ainda não testada.`
+      : "Ainda não há backup exportado e validado por este painel.";
+  const checks = [
+    {
+      id: "database",
+      label: "Integridade do banco",
+      status: quickCheck === "ok" ? "ok" : "error",
+      detail: quickCheck === "ok" ? "SQLite passou na verificação rápida." : "A verificação do SQLite encontrou uma inconsistência.",
+    },
+    {
+      id: "bot",
+      label: "Gateway do Discord",
+      status: client.isReady() ? "ok" : "error",
+      detail: client.isReady() ? `Conectado · ${client.ws.ping} ms` : "Bot desconectado; operações Discord podem falhar.",
+    },
+    {
+      id: "permissions",
+      label: "Permissões do bot",
+      status: missingBotPermissions.length ? "warning" : "ok",
+      detail: missingBotPermissions.length
+        ? `Faltando: ${missingBotPermissions.join(", ")}`
+        : "Permissões essenciais encontradas no servidor.",
+    },
+    {
+      id: "jobs",
+      label: "Tarefas agendadas",
+      status: Object.values(jobs).some((count) => count > 0) ? "warning" : "ok",
+      detail: `${jobs.failedModeration + jobs.failedAnnouncements + jobs.failedStreams + jobs.failedEventReminders} falhas · ${jobs.dueModeration + jobs.dueAnnouncements} tarefas vencidas`,
+    },
+    {
+      id: "backup",
+      label: "Backup e restauração",
+      status: backupStatus,
+      detail: backupDetail,
+    },
+  ];
+  res.json({
+    checkedAt: new Date().toISOString(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    discordLatencyMs: client.isReady() ? client.ws.ping : null,
+    database: { quickCheck, sizeBytes: dbBytes, walBytes },
+    missingBotPermissions,
+    jobs,
+    checkpoints,
+    checks,
+  });
+}));
+
 app.get("/auth/discord", oauthLimiter, (req, res) => {
   if (!isDiscordConfigured() || !process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
     return res.status(503).send("Configure as credenciais Discord e SESSION_SECRET no ambiente antes de entrar.");
@@ -961,7 +1089,7 @@ app.get("/auth/discord", oauthLimiter, (req, res) => {
   req.session.oauthState = state;
   const requestedReturn = typeof req.query.next === "string" ? req.query.next : "";
   req.session.oauthReturnTo = requestedReturn === "/appeal" || requestedReturn === "/report"
-    || requestedReturn === "/ticket" || requestedReturn === "/elenco"
+    || requestedReturn === "/ticket" || requestedReturn === "/elenco" || requestedReturn === "/events"
     || /^\/comunicacao(?:\?(?:room=[A-Za-z0-9-]+|join=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?))?$/.test(requestedReturn)
     || /^\/invite\/[A-Za-z0-9]+$/.test(requestedReturn)
     ? requestedReturn
@@ -1264,7 +1392,8 @@ app.post("/api/my/reports/:id/messages", mutating, appealLimiter, authenticateAp
 app.get("/api/report-tickets", authenticateStaff("reports.manage"), (req, res) => {
   const status = req.query.status === "closed" ? "closed" : "active";
   const reports = db.prepare(`
-    SELECT r.id, r.reporter_id, r.reporter_tag, r.target_id, r.target_tag, r.conversation_status,
+    SELECT r.id, r.reporter_id, r.reporter_tag, r.target_id, r.target_tag,
+      r.assignee_id, r.assignee_tag, r.conversation_status,
       r.created_at, r.updated_at,
       (SELECT body FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_message,
       (SELECT author_type FROM member_report_messages m WHERE m.report_id = r.id ORDER BY m.id DESC LIMIT 1) AS last_author_type,
@@ -1316,6 +1445,29 @@ app.patch("/api/report-tickets/:id", mutating, authenticateStaff("reports.manage
   const report = db.prepare("SELECT * FROM member_reports WHERE id = ? AND guild_id = ?")
     .get(req.params.id, req.staff.guild.id);
   if (!report) return res.status(404).json({ error: "Atendimento não encontrado." });
+  if (req.body.operation === "claim") {
+    if (report.conversation_status === "closed") {
+      return res.status(409).json({ error: "Reabra o atendimento antes de assumi-lo." });
+    }
+    if (report.assignee_id && report.assignee_id !== req.staff.user.id) {
+      return res.status(409).json({ error: `Este atendimento já está atribuído a ${report.assignee_tag}.` });
+    }
+    db.prepare(`
+      UPDATE member_reports SET assignee_id = ?, assignee_tag = ?, updated_at = datetime('now')
+      WHERE id = ? AND guild_id = ?
+    `).run(req.staff.user.id, req.staff.user.tag, report.id, req.staff.guild.id);
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: report.reporter_id,
+      targetTag: `Denúncia #${report.id}`,
+      action: "report_claim",
+      reason: `Atendimento de denúncia #${report.id} assumido.`,
+    });
+    events.emit("update", { type: "report", id: report.id, operation: "claim" });
+    return res.json({ ok: true });
+  }
   const status = req.body.status;
   if (status !== "closed" && status !== "waiting_staff") {
     return res.status(400).json({ error: "Status de atendimento inválido." });
@@ -2011,6 +2163,207 @@ app.get("/api/members", authenticateStaff("members.read"), asyncRoute(async (req
   });
 }));
 
+app.get("/api/search", authenticateStaff(), asyncRoute(async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+  if (query.length < 2) return res.json({ results: [] });
+  const guildId = req.staff.guild.id;
+  const escaped = query.replace(/[\\%_]/g, "\\$&");
+  const pattern = `%${escaped}%`;
+  const results = [];
+
+  if (req.staff.access.can("members.read")) {
+    let members;
+    if (/^\d{17,20}$/.test(query)) {
+      const member = await req.staff.guild.members.fetch(query).catch((error) => {
+        if (error.code === 10007) return null;
+        throw error;
+      });
+      members = member ? [member] : [];
+    } else {
+      members = [...(await req.staff.guild.members.fetch({ query, limit: 6 })).values()];
+    }
+    results.push(...members.slice(0, 6).map((member) => ({
+      type: "member",
+      id: member.id,
+      title: member.user.globalName || member.user.username,
+      subtitle: `${member.user.username} · ${member.id}`,
+    })));
+  }
+
+  if (req.staff.access.can("history.read")) {
+    results.push(...db.prepare(`
+      SELECT id, target_id, target_tag, action, reason, created_at
+      FROM moderation_actions WHERE guild_id = ?
+        AND (target_id LIKE ? ESCAPE '\\' OR target_tag LIKE ? ESCAPE '\\'
+          OR CAST(id AS TEXT) = ?)
+      ORDER BY id DESC LIMIT 6
+    `).all(guildId, pattern, pattern, query).map((item) => ({
+      type: "moderation",
+      id: item.id,
+      targetId: item.target_id,
+      title: `Caso #${item.id} · ${item.action}`,
+      subtitle: `${item.target_tag} · ${item.reason}`,
+    })));
+  }
+
+  if (req.staff.access.can("tickets.manage")) {
+    results.push(...db.prepare(`
+      SELECT id, subject, requester_id, requester_tag, status
+      FROM tickets WHERE guild_id = ?
+        AND (subject LIKE ? ESCAPE '\\' OR requester_tag LIKE ? ESCAPE '\\'
+          OR requester_id LIKE ? ESCAPE '\\' OR CAST(id AS TEXT) = ?)
+      ORDER BY updated_at DESC LIMIT 6
+    `).all(guildId, pattern, pattern, pattern, query).map((item) => ({
+      type: "ticket",
+      id: item.id,
+      status: item.status,
+      title: `Ticket #${item.id} · ${item.subject}`,
+      subtitle: `${item.requester_tag} · ${item.status === "open" ? "aberto" : "encerrado"}`,
+    })));
+  }
+
+  if (req.staff.access.can("appeals.manage")) {
+    results.push(...db.prepare(`
+      SELECT id, member_id, member_tag, status FROM moderation_appeals
+      WHERE guild_id = ? AND (member_id LIKE ? ESCAPE '\\' OR member_tag LIKE ? ESCAPE '\\'
+        OR CAST(id AS TEXT) = ?)
+      ORDER BY created_at DESC LIMIT 6
+    `).all(guildId, pattern, pattern, query).map((item) => ({
+      type: "appeal",
+      id: item.id,
+      memberId: item.member_id,
+      status: item.status,
+      title: `Apelação #${item.id}`,
+      subtitle: `${item.member_tag} · ${item.status === "pending" ? "pendente" : item.status}`,
+    })));
+  }
+
+  if (req.staff.access.can("reports.manage")) {
+    results.push(...db.prepare(`
+      SELECT id, reporter_id, reporter_tag, target_tag, conversation_status
+      FROM member_reports WHERE guild_id = ?
+        AND (reporter_id LIKE ? ESCAPE '\\' OR reporter_tag LIKE ? ESCAPE '\\'
+          OR target_tag LIKE ? ESCAPE '\\' OR CAST(id AS TEXT) = ?)
+      ORDER BY updated_at DESC LIMIT 6
+    `).all(guildId, pattern, pattern, pattern, query).map((item) => ({
+      type: "report",
+      id: item.id,
+      status: item.conversation_status === "closed" ? "closed" : "active",
+      title: `Denúncia #${item.id}`,
+      subtitle: `${item.reporter_tag} · sobre ${item.target_tag || "membro"} · ${item.conversation_status}`,
+    })));
+  }
+
+  if (req.staff.access.can("settings.manage")) {
+    results.push(...db.prepare(`
+      SELECT id, title, starts_at, status FROM community_events
+      WHERE guild_id = ? AND (title LIKE ? ESCAPE '\\' OR CAST(id AS TEXT) = ?)
+      ORDER BY starts_at DESC LIMIT 6
+    `).all(guildId, pattern, query).map((item) => ({
+      type: "event",
+      id: item.id,
+      title: item.title,
+      subtitle: `${item.status === "scheduled" ? "agendado" : "cancelado"} · ${item.starts_at}`,
+    })));
+  }
+
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ results: results.slice(0, 30) });
+}));
+
+app.get("/api/support/queue", authenticateStaff(), (req, res) => {
+  const guildId = req.staff.guild.id;
+  const permissions = req.staff.access;
+  const items = [];
+  const totals = { tickets: 0, appeals: 0, reports: 0 };
+  if (permissions.can("tickets.manage")) {
+    const categories = new Map(getTicketCategories(db, guildId).map((category) => [category.id, category]));
+    const tickets = db.prepare(`
+      SELECT id, subject, requester_tag, assignee_id, assignee_tag, category, priority,
+        COALESCE(last_member_message_at, created_at) AS waiting_since, updated_at
+      FROM tickets WHERE guild_id = ? AND status = 'open' AND conversation_status = 'waiting_staff'
+      ORDER BY updated_at ASC LIMIT 100
+    `).all(guildId);
+    for (const ticket of tickets) {
+      const slaMinutes = categories.get(ticket.category)?.slaMinutes || 30;
+      const waitingSince = new Date(`${ticket.waiting_since.replace(" ", "T")}Z`).getTime();
+      const overdue = Number.isFinite(waitingSince) && Date.now() - waitingSince >= slaMinutes * 60_000;
+      items.push({
+        type: "ticket",
+        id: ticket.id,
+        title: `Ticket #${ticket.id} · ${ticket.subject}`,
+        subtitle: ticket.requester_tag,
+        status: "aguardando equipe",
+        priority: ticket.priority,
+        assigneeId: ticket.assignee_id,
+        assignee: ticket.assignee_tag,
+        updatedAt: ticket.updated_at,
+        waitingSince: ticket.waiting_since,
+        slaMinutes,
+        overdue,
+      });
+    }
+    totals.tickets = tickets.length;
+  }
+  if (permissions.can("appeals.manage")) {
+    const appeals = db.prepare(`
+      SELECT id, member_id, member_tag, assignee_id, assignee_tag, created_at
+      FROM moderation_appeals WHERE guild_id = ? AND status = 'pending'
+      ORDER BY created_at ASC LIMIT 100
+    `).all(guildId);
+    for (const appeal of appeals) {
+      const waitingSince = new Date(`${appeal.created_at.replace(" ", "T")}Z`).getTime();
+      items.push({
+        type: "appeal",
+        id: appeal.id,
+        title: `Apelação #${appeal.id}`,
+        subtitle: appeal.member_tag,
+        status: "aguardando análise",
+        assigneeId: appeal.assignee_id,
+        assignee: appeal.assignee_tag,
+        updatedAt: appeal.created_at,
+        waitingSince: appeal.created_at,
+        slaMinutes: 30,
+        overdue: Number.isFinite(waitingSince) && Date.now() - waitingSince >= 30 * 60_000,
+      });
+    }
+    totals.appeals = appeals.length;
+  }
+  if (permissions.can("reports.manage")) {
+    const reports = db.prepare(`
+      SELECT id, reporter_tag, target_tag, assignee_id, assignee_tag, updated_at
+      FROM member_reports WHERE guild_id = ? AND conversation_status = 'waiting_staff'
+      ORDER BY updated_at ASC LIMIT 100
+    `).all(guildId);
+    for (const report of reports) {
+      const waitingSince = new Date(`${report.updated_at.replace(" ", "T")}Z`).getTime();
+      items.push({
+        type: "report",
+        id: report.id,
+        title: `Denúncia #${report.id}`,
+        subtitle: `${report.reporter_tag} · sobre ${report.target_tag || "membro"}`,
+        status: "aguardando equipe",
+        assigneeId: report.assignee_id,
+        assignee: report.assignee_tag,
+        updatedAt: report.updated_at,
+        waitingSince: report.updated_at,
+        slaMinutes: 30,
+        overdue: Number.isFinite(waitingSince) && Date.now() - waitingSince >= 30 * 60_000,
+      });
+    }
+    totals.reports = reports.length;
+  }
+  items.sort((a, b) => Number(b.overdue) - Number(a.overdue)
+    || new Date(a.waitingSince).getTime() - new Date(b.waitingSince).getTime());
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ items, totals, permissions: {
+    tickets: permissions.can("tickets.manage"),
+    appeals: permissions.can("appeals.manage"),
+    appealAssignment: permissions.can("appeals.assign"),
+    reports: permissions.can("reports.manage"),
+  } });
+});
+
 app.get("/api/members/:id", authenticateStaff("members.read"), asyncRoute(async (req, res) => {
   const member = await req.staff.guild.members.fetch(req.params.id).catch(() => null);
   if (!member) return res.status(404).json({ error: "Membro não encontrado neste servidor." });
@@ -2358,17 +2711,93 @@ app.get("/api/operations", authenticateStaff("settings.manage"), (req, res) => {
 
   app.get("/api/operations/backup", authenticateStaff("settings.manage"), (req, res) => {
     const guildId = req.staff.guild.id;
-    const tables = [
-      "moderation_actions", "activity_events", "member_notes", "tickets", "ticket_messages",
-      "ticket_notes", "moderation_appeals", "member_reports", "member_report_messages",
-      "guild_settings", "role_permissions", "scheduled_moderation", "member_watchlist",
-      "internal_notifications", "session_audit",
-    ];
-    const backup = {};
-    for (const table of tables) backup[table] = db.prepare(`SELECT * FROM ${table} WHERE guild_id = ?`).all(guildId);
+    const exportedAt = new Date().toISOString();
+    const backup = exportGuildBackup(db, guildId, exportedAt);
+    const serialized = JSON.stringify(backup);
+    if (Buffer.byteLength(serialized, "utf8") > MAX_BACKUP_FILE_SIZE) {
+      return res.status(413).json({
+        error: "O backup excede 20 MB. Exporte após aplicar a retenção de dados ou arquive o banco e os arquivos do Volume.",
+      });
+    }
+    db.prepare(`
+      INSERT INTO operational_checkpoints (guild_id, checkpoint, completed_at, completed_by, details)
+      VALUES (?, 'backup_export', ?, ?, ?)
+      ON CONFLICT(guild_id, checkpoint) DO UPDATE SET
+        completed_at = excluded.completed_at, completed_by = excluded.completed_by, details = excluded.details
+    `).run(guildId, exportedAt, req.staff.user.id, "Exportação JSON criada pelo painel.");
     res.setHeader("Content-Disposition", `attachment; filename="ninex-${guildId}-${Date.now()}.json"`);
-    res.json({ exportedAt: new Date().toISOString(), guildId, data: backup });
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(serialized);
   });
+
+app.post("/api/operations/backup/verify", mutating, authenticateStaff("settings.manage"), receiveBackupFile, asyncRoute(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "Selecione um arquivo JSON de backup." });
+  let backup;
+  try {
+    backup = JSON.parse(req.file.buffer.toString("utf8"));
+  } catch {
+    return res.status(400).json({ error: "O arquivo não contém JSON válido." });
+  }
+  const guildId = req.staff.guild.id;
+  const preview = previewGuildBackup(db, backup, guildId);
+  const testResult = await verifyGuildBackup(db, backup, guildId);
+  const verifiedAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO operational_checkpoints (guild_id, checkpoint, completed_at, completed_by, details)
+    VALUES (?, 'backup_restore_test', ?, ?, ?)
+    ON CONFLICT(guild_id, checkpoint) DO UPDATE SET
+      completed_at = excluded.completed_at, completed_by = excluded.completed_by, details = excluded.details
+  `).run(guildId, verifiedAt, req.staff.user.id,
+    `Teste isolado: ${testResult.inserted} registros inseridos e ${testResult.skipped} ignorados.`);
+  res.json({
+    ...preview,
+    verifiedAt,
+    restoreTest: { inserted: testResult.inserted, skipped: testResult.skipped },
+    strategy: "Mescla registros ausentes; registros atuais não são substituídos nem apagados.",
+    exclusions: ["Sessões ativas", "Tokens de webhooks", "Arquivos de anexos e mídia"],
+  });
+}));
+
+app.post("/api/operations/backup/restore", mutating, authenticateStaff("settings.manage"), receiveBackupFile, asyncRoute(async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "Selecione um arquivo JSON de backup." });
+  let backup;
+  try {
+    backup = JSON.parse(req.file.buffer.toString("utf8"));
+  } catch {
+    return res.status(400).json({ error: "O arquivo não contém JSON válido." });
+  }
+  const guildId = req.staff.guild.id;
+  await verifyGuildBackup(db, backup, guildId);
+  let restored;
+  try {
+    restored = restoreGuildBackup(db, backup, guildId);
+  } catch (error) {
+    if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+      error.status = 400;
+      error.message = "O backup não pode ser mesclado porque contém referências incompatíveis.";
+    }
+    throw error;
+  }
+  const restoredAt = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO operational_checkpoints (guild_id, checkpoint, completed_at, completed_by, details)
+    VALUES (?, 'backup_restore', ?, ?, ?)
+    ON CONFLICT(guild_id, checkpoint) DO UPDATE SET
+      completed_at = excluded.completed_at, completed_by = excluded.completed_by, details = excluded.details
+  `).run(guildId, restoredAt, req.staff.user.id,
+    `Restauração por mesclagem: ${restored.inserted} registros adicionados; ${restored.skipped} mantidos.`);
+  recordActivity({
+    guildId,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: guildId,
+    targetTag: req.staff.guild.name,
+    action: "backup_restored",
+    reason: `${restored.inserted} registros restaurados por mesclagem; ${restored.skipped} registros existentes foram mantidos.`,
+  });
+  res.json({ ok: true, restoredAt, inserted: restored.inserted, skipped: restored.skipped });
+}));
 
 app.get("/api/innovation", authenticateStaff("settings.manage"), (req, res) => {
   const guildId = req.staff.guild.id;
@@ -4311,6 +4740,129 @@ app.delete("/api/roster/members/:discordId", mutating, authenticateStaff("roster
   res.json({ ok: true });
 }));
 
+app.get("/api/community/events", (req, res) => {
+  if (!GUILD_ID) return res.status(503).json({ error: "O servidor Discord não está configurado." });
+  const eventsList = db.prepare(`
+    SELECT e.id, e.title, e.description, e.starts_at, e.ends_at, e.location, e.capacity,
+      e.status,
+      (SELECT COUNT(*) FROM community_event_rsvps r WHERE r.event_id = e.id) AS attendee_count,
+      CASE WHEN ? IS NOT NULL AND EXISTS (
+        SELECT 1 FROM community_event_rsvps r WHERE r.event_id = e.id AND r.user_id = ?
+      ) THEN 1 ELSE 0 END AS attending
+    FROM community_events e
+    WHERE e.guild_id = ? AND e.status = 'scheduled'
+      AND julianday(e.starts_at) >= julianday('now')
+    ORDER BY e.starts_at ASC LIMIT 100
+  `).all(req.session.discordId || null, req.session.discordId || null, GUILD_ID);
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ events: eventsList });
+});
+
+app.get("/api/community/events/admin", authenticateStaff("settings.manage"), (req, res) => {
+  const eventsList = db.prepare(`
+    SELECT e.*,
+      (SELECT COUNT(*) FROM community_event_rsvps r WHERE r.event_id = e.id) AS attendee_count
+    FROM community_events e WHERE e.guild_id = ?
+    ORDER BY CASE e.status WHEN 'scheduled' THEN 0 ELSE 1 END, e.starts_at ASC
+    LIMIT 100
+  `).all(req.staff.guild.id);
+  res.json({ events: eventsList });
+});
+
+app.post("/api/community/events", mutating, authenticateStaff("settings.manage"), asyncRoute(async (req, res) => {
+  const input = normalizeEventInput(req.body);
+  let channel = null;
+  if (input.channelId) {
+    channel = await req.staff.guild.channels.fetch(input.channelId).catch((error) => {
+      if ([10003, 50001, 50013].includes(error.code)) return null;
+      throw error;
+    });
+    if (!channel?.isTextBased() || typeof channel.send !== "function" || channel.guildId !== req.staff.guild.id) {
+      return res.status(400).json({ error: "Selecione um canal de texto deste servidor." });
+    }
+    if (!channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages)) {
+      return res.status(400).json({ error: "O bot precisa de permissões de leitura e envio no canal escolhido." });
+    }
+  }
+  const result = db.prepare(`
+    INSERT INTO community_events
+      (guild_id, title, description, starts_at, ends_at, location, capacity,
+        announcement_channel_id, reminder_status, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.staff.guild.id, input.title, input.description, input.startsAt, input.endsAt,
+    input.location, input.capacity, input.channelId, input.channelId ? "pending" : "none",
+    req.staff.user.id);
+  const id = Number(result.lastInsertRowid);
+  let announcementWarning = "";
+  if (channel) {
+    const date = new Intl.DateTimeFormat("pt-BR", {
+      dateStyle: "long",
+      timeStyle: "short",
+      timeZone: "America/Sao_Paulo",
+    }).format(new Date(input.startsAt));
+    try {
+      await channel.send({
+        content: `📅 **${input.title}**\n${date}${input.location ? ` · ${input.location}` : ""}\nDetalhes e inscrições: ${PUBLIC_URL}/events`,
+        allowedMentions: { parse: [] },
+      });
+      db.prepare(`
+        UPDATE community_events SET announcement_sent_at = datetime('now'), announcement_error = NULL
+        WHERE id = ? AND guild_id = ?
+      `).run(id, req.staff.guild.id);
+    } catch (error) {
+      announcementWarning = "O evento foi criado, mas o anúncio inicial não pôde ser enviado ao Discord.";
+      db.prepare("UPDATE community_events SET announcement_error = ? WHERE id = ? AND guild_id = ?")
+        .run(String(error.message || error).slice(0, 1000), id, req.staff.guild.id);
+      console.error(`Falha ao anunciar o evento #${id}:`, error);
+    }
+  }
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: String(id),
+    targetTag: input.title,
+    action: "community_event_created",
+    reason: `Evento criado para ${input.startsAt}.`,
+  });
+  events.emit("update", { type: "community-event", id, action: "created" });
+  res.status(201).json({ id, announcementWarning });
+}));
+
+app.delete("/api/community/events/:id", mutating, authenticateStaff("settings.manage"), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: "ID de evento inválido." });
+  const result = db.prepare(`
+    UPDATE community_events SET status = 'cancelled', reminder_status = 'none'
+    WHERE id = ? AND guild_id = ? AND status = 'scheduled'
+  `).run(id, req.staff.guild.id);
+  if (!result.changes) return res.status(404).json({ error: "Evento agendado não encontrado." });
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: String(id),
+    targetTag: `Evento #${id}`,
+    action: "community_event_cancelled",
+    reason: "Evento da comunidade cancelado.",
+  });
+  events.emit("update", { type: "community-event", id, action: "cancelled" });
+  res.json({ ok: true });
+});
+
+app.post("/api/community/events/:id/rsvp", mutating, authenticateGuildMember(), (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: "ID de evento inválido." });
+  const rsvp = setEventRsvp(db, {
+    eventId: id,
+    guildId: req.streamUser.guild.id,
+    userId: req.streamUser.user.id,
+    userTag: req.streamUser.user.tag,
+  });
+  events.emit("update", { type: "community-event", id, action: "rsvp" });
+  res.json(rsvp);
+});
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));
 app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));
 app.use("/internal", (_req, res) => res.status(404).json({ error: "Rota interna não encontrada." }));
@@ -4326,6 +4878,7 @@ app.get("/appeal", (_req, res) => res.sendFile(path.join(__dirname, "..", "publi
 app.get("/report", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "report.html")));
 app.get("/ticket", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "ticket.html")));
 app.get("/elenco", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "elenco.html")));
+app.get("/events", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "events.html")));
 app.get("/comunicacao", (_req, res) => {
   res.sendFile(path.join(__dirname, "..", "public", "comunicacao.html"));
 });

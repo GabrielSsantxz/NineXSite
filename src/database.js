@@ -273,6 +273,46 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS scheduled_announcements_due
     ON scheduled_announcements(guild_id, status, send_at);
+  CREATE TABLE IF NOT EXISTS community_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    starts_at TEXT NOT NULL,
+    ends_at TEXT,
+    location TEXT NOT NULL DEFAULT '',
+    capacity INTEGER,
+    announcement_channel_id TEXT,
+    announcement_sent_at TEXT,
+    reminder_sent_at TEXT,
+    reminder_status TEXT NOT NULL DEFAULT 'pending'
+      CHECK(reminder_status IN ('pending', 'sending', 'sent', 'failed', 'none')),
+    announcement_error TEXT,
+    status TEXT NOT NULL DEFAULT 'scheduled'
+      CHECK(status IN ('scheduled', 'cancelled')),
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS community_events_schedule
+    ON community_events(guild_id, status, starts_at);
+  CREATE TABLE IF NOT EXISTS community_event_rsvps (
+    event_id INTEGER NOT NULL REFERENCES community_events(id) ON DELETE CASCADE,
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    user_tag TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(event_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS community_event_rsvps_guild
+    ON community_event_rsvps(guild_id, event_id);
+  CREATE TABLE IF NOT EXISTS operational_checkpoints (
+    guild_id TEXT NOT NULL,
+    checkpoint TEXT NOT NULL,
+    completed_at TEXT NOT NULL,
+    completed_by TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(guild_id, checkpoint)
+  );
   CREATE TABLE IF NOT EXISTS role_permissions (
     guild_id TEXT NOT NULL,
     role_id TEXT NOT NULL,
@@ -550,6 +590,8 @@ for (const [table, column, definition] of [
   ["tickets", "archived_at", "TEXT"],
   ["member_reports", "conversation_status", "TEXT NOT NULL DEFAULT 'waiting_staff' CHECK(conversation_status IN ('waiting_staff', 'waiting_member', 'closed'))"],
   ["member_reports", "updated_at", "TEXT NOT NULL DEFAULT ''"],
+  ["member_reports", "assignee_id", "TEXT"],
+  ["member_reports", "assignee_tag", "TEXT"],
 ]) {
   if (!db.pragma(`table_info(${table})`).some((item) => item.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);

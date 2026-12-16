@@ -32,6 +32,7 @@ const {
 } = require("./automations");
 const { notifyStaff } = require("./notifications");
 const { claimDueStreamSchedules, streamSettings } = require("./transmissions");
+const { claimDueEventReminders } = require("./community-events");
 
 const reason = (command) => command
   .addStringOption((option) =>
@@ -509,6 +510,51 @@ async function processScheduledStreamRooms(db, guild, events) {
   }
 }
 
+async function processCommunityEventReminders(client, db, guild, events) {
+  const due = claimDueEventReminders(db, guild.id);
+  for (const event of due) {
+    try {
+      const channel = await guild.channels.fetch(event.announcement_channel_id);
+      if (!channel?.isTextBased() || typeof channel.send !== "function"
+        || !channel.permissionsFor(client.user)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessages)) {
+        throw new Error("O canal configurado para o lembrete não está disponível.");
+      }
+      const date = new Intl.DateTimeFormat("pt-BR", {
+        dateStyle: "long",
+        timeStyle: "short",
+      }).format(new Date(event.starts_at));
+      const location = event.location ? `\nLocal: ${event.location}` : "";
+      const publicUrl = process.env.PUBLIC_URL || "";
+      await channel.send({
+        content: `Lembrete: **${event.title}** começa em até uma hora (${date}).${location}\nInscrições: ${publicUrl}/events`,
+        allowedMentions: { parse: [] },
+      });
+      db.prepare(`
+        UPDATE community_events SET reminder_status = 'sent', reminder_sent_at = datetime('now'),
+          announcement_error = NULL
+        WHERE id = ? AND guild_id = ? AND reminder_status = 'sending'
+      `).run(event.id, guild.id);
+      recordGatewayActivity({
+        guildId: guild.id,
+        actorId: "SYSTEM",
+        actorTag: "NineX Scheduler",
+        targetId: channel.id,
+        targetTag: `Canal #${channel.name}`,
+        action: "community_event_reminder",
+        reason: `Lembrete do evento #${event.id} enviado.`,
+      });
+      events.emit("update", { type: "community-event", id: event.id, action: "reminder-sent" });
+    } catch (error) {
+      db.prepare(`
+        UPDATE community_events SET reminder_status = 'failed', announcement_error = ?
+        WHERE id = ? AND guild_id = ? AND reminder_status = 'sending'
+      `).run(String(error.message || error).slice(0, 1000), event.id, guild.id);
+      console.error(`Falha ao enviar lembrete do evento #${event.id}:`, error);
+      events.emit("update", { type: "community-event", id: event.id, action: "reminder-failed" });
+    }
+  }
+}
+
 async function startBot(client, { events, db }) {
   const messageTimes = new Map();
   const repeatedMessages = new Map();
@@ -530,6 +576,7 @@ async function startBot(client, { events, db }) {
     try {
       await processScheduledAnnouncements(client, db, guild, events);
       await processScheduledStreamRooms(db, guild, events);
+      await processCommunityEventReminders(client, db, guild, events);
       await processScheduledModeration(guild, db);
       await restoreRaidLockdown(guild, db);
     } catch (error) {

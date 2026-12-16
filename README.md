@@ -27,6 +27,12 @@ Membros do servidor podem criar salas e entrar com Discord. Convidados podem ent
 
 Áudio e compartilhamento de tela usam WebRTC ponto a ponto, com vários servidores STUN padrão e uma tentativa automática de reiniciar conexões que falham. Isso não requer configuração adicional, mas não garante conexão em redes restritivas/NAT. Para essas redes, configure `TURN_URL`, `TURN_USERNAME` e `TURN_CREDENTIAL`; sem um relay TURN, algumas conexões podem não conseguir transmitir vídeo mesmo com a sinalização funcionando.
 
+## Eventos da comunidade
+
+- A agenda pública `/events` lista os próximos eventos e permite confirmar/cancelar presença após login Discord e verificação de membro do servidor. A capacidade configurada é respeitada no backend e o painel exibe as vagas ocupadas.
+- Em **Comunicação → Eventos**, cargos com `settings.manage` podem criar e cancelar eventos, definir horário, local e limite de participantes. Os horários são armazenados em UTC e apresentados no fuso local do navegador.
+- Opcionalmente, selecione um canal: o bot publica o evento ao criá-lo e envia um lembrete até uma hora antes. Menções são desativadas nas mensagens automáticas. O bot precisa conseguir visualizar e enviar mensagens no canal.
+
 ## Deploy no Railway
 
 1. Envie o projeto para um repositório GitHub e crie um projeto Railway usando esse repositório. O Railway detecta o `package.json`; use `npm start` como comando de inicialização. O servidor já escuta a porta fornecida pela variável `PORT`.
@@ -60,6 +66,8 @@ O painel não inicia na Railway sem um Volume conectado ao serviço. Isso evita 
 - Cada caso aceita um link HTTP(S) de evidência e pode ser consultado em `/case`. Membros podem entrar em `/appeal` com a conta Discord, contestar uma punição e anexar até 5 imagens/vídeos privados (25 MB por arquivo, 50 MB no total). A equipe pode atribuir casos, registrar notas privadas e acompanhar o SLA de 30 minutos, tempo médio e decisões dos últimos 30 dias. Decisões são auditadas e enviadas por DM; aceitar não executa uma reversão automaticamente. Com `appeals.reverse` e a permissão de moderação correspondente, banimentos, timeouts e advertências podem ser revertidos após confirmação explícita; expulsões exigem retorno por convite.
 - Membros do servidor podem abrir atendimentos confidenciais em `/report` ou pelo comando `/report`, pesquisar e selecionar o membro relacionado, anexar imagens/vídeos e conversar com a equipe no próprio site. São aceitos até 5 arquivos por mensagem, 25 MB por arquivo e 50 MB no total; os arquivos ficam privados no Volume persistente. Cargos com `reports.manage` acompanham a fila, respondem, encerram e reabrem atendimentos em **Atendimento de denúncias**; mensagens e decisões são auditadas.
 - Perfis de membros exibem cargos, presença disponível, punições, evidências, observações internas e eventos de entrada/saída. **Atividade da equipe** reúne volume de ações, tickets aguardando staff e tempo médio até a primeira resposta.
+- **Suporte → Fila da equipe** agrega tickets aguardando staff, apelações pendentes e denúncias aguardando resposta. As categorias são filtradas pelas permissões do usuário no backend e os casos vencidos pelo SLA aparecem primeiro; abrir um item leva à conversa correspondente.
+- A busca do cabeçalho pesquisa membros, casos de moderação, tickets, apelações, denúncias, eventos e páginas acessíveis. `Ctrl+K` (ou `⌘K`) abre o campo; resultados sensíveis só são consultados quando o cargo possui a permissão necessária.
 - Sessões são armazenadas no SQLite e protegidas com cookie HTTP-only/SameSite, regeneração após login e validação CSRF em requisições mutáveis.
 - As rotas internas do bot exigem `BOT_API_KEY`; os segredos nunca são enviados ao navegador.
 - O bot publica comandos slash no servidor configurado. Ações no Discord e no site alimentam a mesma auditoria, incluindo alterações de cargos, entradas/saídas e tickets.
@@ -79,5 +87,7 @@ O painel não inicia na Railway sem um Volume conectado ao serviço. Isso evita 
 - Opcionalmente, configure uma categoria Discord existente em Administração → Canais e logs. O bot precisa da permissão **Gerenciar Canais**; os cargos encaminhados precisam de `tickets.manage`. As operações do painel e do Discord gravam no mesmo banco e na auditoria.
 - Os comandos `/ticket-close`, `/ticket-status` e `/ticket-add` permitem à equipe encerrar, atualizar o estado e adicionar participantes; `/case` e `/modlogs` consultam registros persistidos.
 - O Painel administrativo separa visão geral, canais/logs, automações, integração do bot e segurança. Os canais disponíveis são carregados do Discord e validados no servidor; a exportação CSV da auditoria aceita intervalos de até 90 dias.
+- **Sistema → Saúde do sistema** mostra integridade SQLite, tamanho do banco/WAL, latência do gateway, permissões essenciais do bot, tarefas vencidas/falhas e checkpoints de backup/restauração. O `/api/status` continua sendo o health check público do Railway; detalhes operacionais exigem `settings.manage`.
+- Em **Operações avançadas**, exporte um backup JSON por servidor (limite de 20 MB) ou valide e restaure um arquivo NineX. A validação testa uma restauração isolada numa cópia temporária do SQLite. A restauração real mescla registros ausentes numa transação, não substitui nem apaga registros atuais, e rejeita outro servidor/formato. Arquivos binários de anexos/mídia, sessões e tokens de webhook não são incluídos; mantenha cópias desses arquivos e do Volume de acordo com sua política de retenção.
 
-O endpoint interno `POST /internal/moderation` exige `Authorization: Bearer <BOT_API_KEY>` e valida novamente os cargos e a hierarquia do responsável. Execute `npm.cmd test` para verificar os controles de permissão e os fluxos auditados.
+O endpoint interno `POST /internal/moderation` exige `Authorization: Bearer <BOT_API_KEY>` e valida novamente os cargos e a hierarquia do responsável. Execute `npm.cmd test` para verificar os controles de permissão e os fluxos auditados. Para os fluxos de navegador, execute `npm.cmd exec -- playwright install chromium` uma vez e depois `npm.cmd run test:e2e`.
