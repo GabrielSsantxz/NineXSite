@@ -82,7 +82,7 @@ function updateActivityTimes() {
   }
 }
 
-function activityIconMarkup(type) {
+function activitySvgMarkup(type) {
   const icons = {
     0: '<path d="M6 9h12a4 4 0 0 1 3.8 5l-.7 2.2a2 2 0 0 1-3.3.8L15.5 14h-7l-2.3 3a2 2 0 0 1-3.3-.8L2.2 14A4 4 0 0 1 6 9Z"/><path d="M7 11v4m-2-2h4m7-1h.01M18 14h.01"/>',
     1: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10 8 5 2.5-5 2.5zM8 21h8m-4-4v4"/>',
@@ -94,12 +94,24 @@ function activityIconMarkup(type) {
   return `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
 }
 
+function activityIconMarkup(activity, compact = false) {
+  const iconClass = compact ? "roster-card-activity-icon" : "roster-activity-icon";
+  if (!activity.imageUrl) return `<span class="${iconClass}">${activitySvgMarkup(activity.type)}</span>`;
+  const smallImage = activity.smallImageUrl
+    ? `<img class="roster-activity-small-image" data-activity-image="small" src="${escapeRosterHtml(activity.smallImageUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : "";
+  return `<span class="${iconClass}" data-activity-icon-type="${Number.isInteger(activity.type) ? activity.type : -1}">
+    <img class="roster-activity-large-image" data-activity-image="large" src="${escapeRosterHtml(activity.imageUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+    ${smallImage}
+  </span>`;
+}
+
 function activityMarkup(activity) {
   const title = activityTitle(activity);
   if (!title) return "";
   const subtitle = activitySubtitle(activity);
   return `<section class="roster-activity" aria-label="Atividade no Discord">
-    <div class="roster-activity-icon">${activityIconMarkup(activity.type)}</div>
+    ${activityIconMarkup(activity)}
     <div class="roster-activity-copy">
       <div class="roster-activity-meta"><span>${activityTypeLabel(activity.type)}</span>${activityTimeMarkup(activity.startedAt)}</div>
       <strong>${escapeRosterHtml(title)}</strong>
@@ -203,7 +215,7 @@ function renderRoster(data) {
         <span class="roster-card-avatar">${rosterImage(member.discord.avatar, name)}${statusMarkup(member.discord.status)}</span>
         <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(memberRoleLabel(member, group.name))}</span>
           ${member.discord.activity && activityTitle(member.discord.activity)
-            ? `<span class="roster-card-activity"><span>${escapeRosterHtml(activityTypeLabel(member.discord.activity.type))}</span><strong>${escapeRosterHtml(activityTitle(member.discord.activity))}</strong>${activityTimeMarkup(member.discord.activity.startedAt, true)}</span>`
+            ? `<span class="roster-card-activity">${activityIconMarkup(member.discord.activity, true)}<span>${escapeRosterHtml(activityTypeLabel(member.discord.activity.type))}</span><strong>${escapeRosterHtml(activityTitle(member.discord.activity))}</strong>${activityTimeMarkup(member.discord.activity.startedAt, true)}</span>`
             : ""}
         </span>
         <span class="roster-card-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></span>
@@ -495,6 +507,11 @@ document.addEventListener("error", (event) => {
     image.replaceWith(placeholder);
   } else if (image.dataset.rosterBanner === "true") {
     image.remove();
+  } else if (image.dataset.activityImage === "small") {
+    image.remove();
+  } else if (image.dataset.activityImage === "large") {
+    const icon = image.closest("[data-activity-icon-type]");
+    if (icon) icon.innerHTML = activitySvgMarkup(Number(icon.dataset.activityIconType));
   }
 }, true);
 

@@ -47,6 +47,9 @@
 .roster-card-copy .roster-card-activity > span { flex: 0 0 auto; color: #8d7aa9; }
 .roster-card-copy .roster-card-activity > strong { flex: 1; }
 .roster-card-copy .roster-card-activity time { flex: 0 0 auto; color: #777681; font-size: 8px; font-variant-numeric: tabular-nums; }
+.roster-card-copy .roster-card-activity .roster-card-activity-icon { display: grid; width: 16px; height: 16px; flex: 0 0 auto; place-items: center; margin: 0; overflow: hidden; border-radius: 4px; color: #b69ae8; background: #17131f; }
+.roster-card-activity-icon svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.roster-card-activity-icon .roster-activity-large-image { width: 100%; height: 100%; object-fit: cover; }
 .roster-card-arrow { color: #6f6b78; transition: color .2s, transform .2s; }
 .roster-card-arrow svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .roster-card:hover .roster-card-arrow { color: #c0a3ff; }
@@ -91,6 +94,11 @@
 .roster-activity { display: flex; align-items: center; gap: 11px; margin-top: 13px; padding: 11px; border: 1px solid #ffffff0d; border-radius: 9px; background: #0c0c10; }
 .roster-activity-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border: 1px solid #8b5cf629; border-radius: 8px; color: #b69ae8; background: #17131f; }
 .roster-activity-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.roster-activity-icon .roster-activity-large-image { width: 100%; height: 100%; object-fit: cover; }
+.roster-activity-small-image { position: absolute; right: -3px; bottom: -3px; width: 15px; height: 15px; border: 2px solid #0c0c10; border-radius: 50%; object-fit: cover; background: #15141a; }
+.roster-activity-icon { position: relative; }
+.roster-card-activity-icon { position: relative; }
+.roster-card-activity-icon .roster-activity-small-image { right: -2px; bottom: -2px; width: 8px; height: 8px; border-width: 1px; }
 .roster-activity-copy { min-width: 0; flex: 1; }
 .roster-activity-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #a28acb; font-size: 9px; }
 .roster-activity-copy strong { display: block; margin-top: 3px; overflow: hidden; color: #e7e4eb; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
