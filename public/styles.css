@@ -229,47 +229,91 @@ tbody tr:hover { background: #17161d; }
 .auth-roster-link:hover { color: white; }
 .auth-roster-link svg { width: 13px; height: 13px; }
 .roster-public-link { white-space: nowrap; }
-.roster-admin-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .85fr); gap: 13px; align-items: start; }
-.roster-admin-grid > .content-card { min-width: 0; }
-.roster-discord-search { display: flex; align-items: end; gap: 9px; margin: 18px 0 10px; }
-.roster-admin-grid .field { display: grid; min-width: 0; gap: 6px; color: var(--muted); font-size: 10px; line-height: 1.4; }
-.roster-discord-search .field { flex: 1; }
-.roster-member-picker { width: 100%; margin-bottom: 12px; }
-.roster-edit-form { display: grid; gap: 12px; margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--line); }
-.roster-form-heading, .roster-form-bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.roster-form-heading h3 { margin: 0; font: 550 13px var(--display); }
-.roster-form-two, .roster-form-three { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.roster-form-three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.roster-form-bottom { justify-content: flex-start; flex-wrap: wrap; }
-.roster-form-bottom .check-label { display: inline-flex; align-items: center; gap: 8px; color: #c5c2cc; font-size: 10px; cursor: pointer; }
-.roster-form-bottom .check-label input { margin: 0; }
-.roster-form-bottom .button { margin-left: auto; }
-.roster-order-field { width: 100px; }
-.roster-categories-panel .card-heading { margin-bottom: 16px; }
-.roster-category-create { display: grid; grid-template-columns: minmax(0,1fr) 76px auto; gap: 7px; margin-bottom: 10px; }
-.roster-order { width: 76px; }
-.roster-category-list { display: grid; gap: 7px; }
-.roster-category-row { display: grid; grid-template-columns: minmax(0,1fr) 66px auto auto; gap: 6px; }
-.roster-category-row .roster-order { width: 66px; }
-.roster-table-card { margin-top: 13px; }
-.roster-table-card .card-heading { margin-bottom: 16px; }
+.roster-table-card { padding: 18px; }
+.roster-list-heading { align-items: center; margin-bottom: 16px; }
+.roster-list-heading h2 { margin: 0; font: 550 15px var(--display); }
+.roster-list-heading p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
+.roster-list-tools { display: flex; align-items: center; gap: 9px; }
+.roster-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .roster-table-card td:last-child { white-space: nowrap; }
-.roster-table-card td:last-child .button + .button { margin-left: 5px; }
 .roster-table-card .button.danger, .roster-category-row .button.danger { color: #e48c9a; }
-@media (max-width: 1100px) {
-  .roster-admin-grid { grid-template-columns: 1fr; }
-  .roster-categories-panel { order: -1; }
-}
+.roster-category-settings { margin-top: 12px; padding: 0 17px; }
+.roster-category-settings > summary { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 58px; list-style: none; cursor: pointer; }
+.roster-category-settings > summary::-webkit-details-marker { display: none; }
+.roster-category-settings > summary::after { width: 7px; height: 7px; margin-left: auto; border-right: 1px solid #9893a0; border-bottom: 1px solid #9893a0; content: ""; transform: rotate(45deg); transition: transform .18s; }
+.roster-category-settings[open] > summary::after { transform: rotate(225deg); }
+.roster-category-settings > summary strong, .roster-category-settings > summary small { display: block; }
+.roster-category-settings > summary strong { font: 550 12px var(--display); }
+.roster-category-settings > summary small { margin-top: 3px; color: var(--muted); font-size: 10px; }
+.roster-category-content { display: grid; gap: 10px; padding: 0 0 15px; animation: appear .18s ease; }
+.roster-category-create { display: flex; gap: 8px; padding-bottom: 11px; border-bottom: 1px solid var(--line); }
+.roster-category-create .input { max-width: 300px; }
+.roster-category-list { display: grid; gap: 7px; }
+.roster-category-row { display: grid; grid-template-columns: minmax(0,1fr) 70px auto auto; gap: 7px; }
+.roster-category-row .input { min-height: 33px; }
+.roster-category-row .roster-order { width: 70px; }
+.modal.roster-editor-modal { width: min(100%, 560px); max-height: min(90vh, 760px); padding: 21px; }
+.modal-head.roster-editor-head { margin-bottom: 17px; }
+.roster-editor-head .eyebrow { margin-bottom: 6px; font-size: 9px; }
+.roster-editor-head h2 { font-size: 18px; }
+.roster-editor-head p { max-width: 400px; }
+.roster-account-picker { padding: 14px; border: 1px solid #2a2731; border-radius: 10px; background: #0e0d12; }
+.roster-account-picker[hidden], .roster-profile-form[hidden], .roster-selected-account[hidden] { display: none !important; }
+.roster-field { display: grid; min-width: 0; gap: 6px; color: #d3cfda; font-size: 10px; }
+.roster-field > span { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.roster-field small { color: var(--subtle); font-size: 9px; font-weight: 400; }
+.roster-hint { margin: 8px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.roster-search-feedback { min-height: 0; margin-top: 8px; color: var(--muted); font-size: 10px; }
+.roster-search-feedback:empty { display: none; }
+.roster-search-feedback.loading { color: #bda5ef; }
+.roster-search-feedback.error { color: #f08a99; }
+.roster-search-results { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; margin-top: 7px; }
+.roster-search-result { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px; border: 1px solid transparent; border-radius: 8px; color: inherit; background: transparent; text-align: left; cursor: pointer; transition: background .16s, border-color .16s; }
+.roster-search-result:hover { border-color: #8b5cf62b; background: #8b5cf60d; }
+.roster-search-result > img, .roster-search-result > .avatar-placeholder { width: 34px; height: 34px; flex: 0 0 auto; border-radius: 50%; object-fit: cover; }
+.roster-search-result > span:not(.avatar-placeholder) { min-width: 0; flex: 1; }
+.roster-search-result strong, .roster-search-result small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roster-search-result strong { font-size: 10px; font-weight: 550; }
+.roster-search-result small { margin-top: 3px; color: var(--muted); font-size: 9px; }
+.roster-search-result > svg { width: 14px; height: 14px; color: #77727f; }
+.roster-selected-account { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #302b3a; border-radius: 10px; background: #141219; }
+.roster-selected-person { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.roster-selected-person > img, .roster-selected-person > .avatar-placeholder { width: 36px; height: 36px; flex: 0 0 auto; border-radius: 50%; object-fit: cover; }
+.roster-selected-person > span:not(.avatar-placeholder) { min-width: 0; }
+.roster-selected-person strong, .roster-selected-person small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roster-selected-person strong { font-size: 10px; font-weight: 600; }
+.roster-selected-person small { margin-top: 3px; color: var(--muted); font-size: 9px; }
+.roster-profile-form { display: grid; gap: 14px; }
+.roster-basic-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.roster-basic-fields .roster-field:first-child { grid-column: 1 / -1; }
+.roster-advanced { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.roster-advanced > summary { display: flex; align-items: center; gap: 8px; padding: 12px 0; color: #d5d0dc; font-size: 10px; cursor: pointer; list-style: none; }
+.roster-advanced > summary::-webkit-details-marker { display: none; }
+.roster-advanced > summary::after { width: 6px; height: 6px; margin-left: auto; border-right: 1px solid #888391; border-bottom: 1px solid #888391; content: ""; transform: rotate(45deg); transition: transform .16s; }
+.roster-advanced[open] > summary::after { transform: rotate(225deg); }
+.roster-advanced > summary span { color: var(--subtle); font-size: 9px; }
+.roster-advanced-content { display: grid; gap: 12px; padding-bottom: 13px; animation: appear .18s ease; }
+.roster-music-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.roster-field-wide { grid-column: 1 / -1; }
+.roster-order-control { max-width: 150px; }
+.roster-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 2px; }
+.roster-visibility { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 10px; cursor: pointer; }
+.roster-visibility input { margin: 0; }
+.roster-editor-footer > div { display: flex; gap: 7px; }
 @media (max-width: 700px) {
   .roster-public-link { display: none; }
-  .roster-form-three { grid-template-columns: 1fr; }
-  .roster-form-two { grid-template-columns: 1fr; }
-  .roster-discord-search { align-items: stretch; flex-direction: column; }
-  .roster-form-bottom { align-items: flex-start; }
-  .roster-form-bottom .button { margin-left: 0; }
-  .roster-category-create { grid-template-columns: minmax(0,1fr) 66px auto; }
+  .roster-table-card { padding: 14px; }
+  .roster-list-heading { align-items: flex-start; flex-direction: column; }
+  .roster-list-tools { width: 100%; justify-content: space-between; }
+  .roster-category-create { align-items: stretch; flex-direction: column; }
   .roster-category-row { grid-template-columns: minmax(0,1fr) 62px auto; }
   .roster-category-row [data-roster-category-delete] { grid-column: 3; }
+  .modal.roster-editor-modal { align-self: end; max-height: 92vh; padding: 18px; border-radius: 15px 15px 0 0; }
+  .roster-basic-fields { grid-template-columns: 1fr; }
+  .roster-basic-fields .roster-field:first-child { grid-column: auto; }
+  .roster-editor-footer { align-items: stretch; flex-direction: column; }
+  .roster-editor-footer > div { justify-content: flex-end; }
+  .roster-visibility { min-height: 32px; }
 }
 .settings-form { max-width: 540px; }
 .settings-form .field + .field { margin-top: 15px; }

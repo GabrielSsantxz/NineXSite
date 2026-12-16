@@ -657,8 +657,6 @@ function renderProfile(data) {
 async function renderRosterAdmin() {
   const data = await api("/api/roster/admin");
   const categoryNames = new Map(data.categories.map((category) => [Number(category.id), category.name]));
-  const options = data.categories.map((category) =>
-    `<option value="${category.id}">${escapeHtml(category.name)}</option>`).join("");
   const profiles = data.members.map((profile) => `<tr>
     <td><div class="member-cell">${avatar(profile.discord?.avatar, profile.display_name || profile.discord?.displayName || profile.discord_id)}
       <span><strong>${escapeHtml(profile.display_name || profile.discord?.displayName || "Membro indisponível")}</strong>
@@ -666,142 +664,38 @@ async function renderRosterAdmin() {
     <td>${escapeHtml(categoryNames.get(Number(profile.category_id)) || "Sem categoria")}</td>
     <td>${escapeHtml(profile.role_label || "—")}</td>
     <td><span class="badge ${profile.active ? "green" : ""}">${profile.active ? "Publicado" : "Oculto"}</span></td>
-    <td><button class="button small" type="button" data-roster-edit="${escapeHtml(profile.discord_id)}">Editar</button>
-      <button class="button small danger" type="button" data-roster-delete="${escapeHtml(profile.discord_id)}">Remover</button></td>
+    <td><div class="roster-row-actions"><button class="button small" type="button" data-roster-edit="${escapeHtml(profile.discord_id)}">Editar</button>
+      <button class="button small danger" type="button" data-roster-delete="${escapeHtml(profile.discord_id)}">Remover</button></div></td>
   </tr>`).join("");
   const categoryRows = data.categories.map((category) => `<form class="roster-category-row" data-roster-category="${category.id}">
     <input class="input" name="name" maxlength="48" value="${escapeHtml(category.name)}" aria-label="Nome da categoria">
-    <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${category.sort_order}" aria-label="Ordem da categoria">
+    <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${category.sort_order}" aria-label="Ordem da categoria" title="Ordem">
     <button class="button small" type="submit">Salvar</button>
     <button class="button small danger" type="button" data-roster-category-delete="${category.id}">Excluir</button>
   </form>`).join("");
-  document.querySelector("#page-content").innerHTML = `${pageHeading("roster", '<a class="button" href="/elenco" target="_blank" rel="noopener noreferrer">Abrir página pública ' + icon("arrow") + '</a>')}
-    <section class="roster-admin-grid">
-      <article class="card content-card">
-        <div class="card-heading"><div><h2>Integrantes</h2><p>Vincule uma conta presente no servidor pelo ID Discord.</p></div><span class="badge">${data.members.length}/100</span></div>
-        <div class="roster-discord-search"><label class="field"><span>Buscar no servidor</span><input class="input" id="roster-discord-search" placeholder="Nome, apelido ou ID Discord" autocomplete="off"></label>
-          <button class="button" id="roster-discord-search-button" type="button">Buscar</button></div>
-        <select class="select roster-member-picker" id="roster-discord-results" size="3" aria-label="Resultados de membros" hidden></select>
-        <form id="roster-profile-form" class="roster-edit-form">
-          <div class="roster-form-heading"><h3 id="roster-form-title">Adicionar perfil</h3><button class="button small" id="roster-form-reset" type="button">Limpar</button></div>
-          <label class="field"><span>Discord User ID</span><input class="input" name="discordId" id="roster-discord-id" required pattern="\\d{17,20}" maxlength="20" placeholder="ID da conta vinculada"></label>
-          <div class="roster-form-two">
-            <label class="field"><span>Nome de exibição</span><input class="input" name="displayName" maxlength="48" placeholder="Usar apelido do servidor"></label>
-            <label class="field"><span>Cargo ou função</span><input class="input" name="roleLabel" maxlength="48" placeholder="Ex.: Moderator"></label>
-          </div>
-          <label class="field"><span>Categoria</span><select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select></label>
-          <label class="field"><span>Biografia</span><textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Apresentação curta e opcional"></textarea></label>
-          <label class="field"><span>Redes sociais · um link por linha (Nome | https://...)</span><textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/..."></textarea></label>
-          <div class="roster-form-three">
-            <label class="field"><span>Música</span><input class="input" name="musicTitle" maxlength="100" placeholder="Título"></label>
-            <label class="field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" placeholder="Artista"></label>
-            <label class="field"><span>Fonte de áudio HTTPS</span><input class="input" name="musicUrl" type="url" placeholder="https://.../audio.mp3"></label>
-          </div>
-          <label class="field"><span>Capa do player · HTTPS</span><input class="input" name="musicCover" type="url" placeholder="Opcional"></label>
-          <div class="roster-form-bottom"><label class="check-label"><input type="checkbox" name="active" checked><span>Exibir na página pública</span></label>
-            <label class="field roster-order-field"><span>Ordem</span><input class="input" name="sortOrder" type="number" min="0" max="10000" value="0"></label>
-            <button class="button primary" type="submit">Salvar perfil</button></div>
-          <p class="subtle-copy">Avatar, banner e status são obtidos do Discord. O player usa uma URL direta de áudio compatível e só reproduz após clique.</p>
-        </form>
-      </article>
-      <article class="card content-card roster-categories-panel">
-        <div class="card-heading"><div><h2>Categorias</h2><p>Organize seções e defina sua ordem.</p></div><span class="badge">${data.categories.length}/30</span></div>
-        <form id="roster-category-create" class="roster-category-create">
-          <input class="input" name="name" maxlength="48" placeholder="Nova categoria" required>
-          <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${data.categories.length * 10}" aria-label="Ordem">
-          <button class="button primary" type="submit">Criar</button>
-        </form>
-        <div class="roster-category-list">${categoryRows || emptyState("Sem categorias", "Crie uma categoria ou mantenha os perfis em Sem categoria.", "users")}</div>
-      </article>
-    </section>
-    <article class="card content-card roster-table-card"><div class="card-heading"><div><h2>Perfis cadastrados</h2><p>As alterações são publicadas na página ELENCO.</p></div><span class="subtle-copy">${data.members.length} integrantes</span></div>
+  document.querySelector("#page-content").innerHTML = `${pageHeading("roster", '<a class="button small" href="/elenco" target="_blank" rel="noopener noreferrer">Ver página pública ' + icon("arrow") + '</a>')}
+    <article class="card content-card roster-table-card">
+      <header class="card-heading roster-list-heading"><div><h2>Integrantes</h2><p>Contas Discord vinculadas ao elenco público.</p></div>
+        <div class="roster-list-tools"><span class="badge">${data.members.length}/100</span><button class="button primary" id="roster-add">${icon("plus")}Adicionar integrante</button></div>
+      </header>
       <div class="table-wrap"><table><thead><tr><th>Conta vinculada</th><th>Categoria</th><th>Função</th><th>Visibilidade</th><th></th></tr></thead><tbody>${profiles || `<tr><td colspan="5">${emptyState("Elenco vazio", "Adicione uma conta do servidor para começar.", "users")}</td></tr>`}</tbody></table></div>
-    </article>`;
+    </article>
+    <details class="card roster-category-settings">
+      <summary><span><strong>Categorias</strong><small>Organize as seções da página pública.</small></span><span class="badge">${data.categories.length}/30</span></summary>
+      <div class="roster-category-content">
+        <form id="roster-category-create" class="roster-category-create">
+          <input class="input" name="name" maxlength="48" placeholder="Nome da nova categoria" aria-label="Nome da nova categoria" required>
+          <button class="button" type="submit">${icon("plus")}Adicionar categoria</button>
+        </form>
+        <div class="roster-category-list">${categoryRows || '<p class="subtle-copy">Nenhuma categoria criada.</p>'}</div>
+      </div>
+    </details>`;
 
-  const form = document.querySelector("#roster-profile-form");
-  const discordSearch = document.querySelector("#roster-discord-search");
-  const searchMembers = async () => {
-    const query = discordSearch.value.trim();
-    if (query.length < 2) return toast("Digite pelo menos 2 caracteres ou um ID Discord.", "error");
-    try {
-      const { members } = await api(`/api/roster/discord-members?q=${encodeURIComponent(query)}`);
-      const resultSelect = document.querySelector("#roster-discord-results");
-      resultSelect.innerHTML = members.length
-        ? members.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.displayName)} · ${escapeHtml(member.username)} · ${escapeHtml(member.id)}</option>`).join("")
-        : '<option disabled>Nenhum membro correspondente</option>';
-      resultSelect.hidden = false;
-      if (!members.length) toast("Nenhum membro correspondente encontrado.", "error");
-    } catch (error) { toast(error.message, "error"); }
-  };
-  document.querySelector("#roster-discord-search-button").addEventListener("click", searchMembers);
-  discordSearch.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); searchMembers(); }
-  });
-  document.querySelector("#roster-discord-results").addEventListener("change", (event) => {
-    document.querySelector("#roster-discord-id").value = event.currentTarget.value;
-  });
-  document.querySelector("#roster-form-reset").addEventListener("click", () => {
-    form.reset();
-    form.elements.active.checked = true;
-    form.elements.sortOrder.value = "0";
-    document.querySelector("#roster-form-title").textContent = "Adicionar perfil";
-    document.querySelector("#roster-discord-id").readOnly = false;
-  });
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const fields = Object.fromEntries(new FormData(form).entries());
-    const socialLinks = fields.socialLinks.split("\n").map((line) => {
-      const separator = line.indexOf("|");
-      if (separator < 0) return null;
-      return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
-    }).filter(Boolean);
-    if (fields.socialLinks.split("\n").some((line) => line.trim() && !line.includes("|"))) {
-      return toast("Use o formato Nome | https://... em cada linha de rede social.", "error");
-    }
-    const submit = form.querySelector('[type="submit"]');
-    submit.disabled = true;
-    try {
-      await api("/api/roster/members", {
-        method: "POST",
-        body: {
-          discordId: fields.discordId,
-          displayName: fields.displayName,
-          roleLabel: fields.roleLabel,
-          categoryId: fields.categoryId,
-          bio: fields.bio,
-          socialLinks,
-          musicTitle: fields.musicTitle,
-          musicArtist: fields.musicArtist,
-          musicUrl: fields.musicUrl,
-          musicCover: fields.musicCover,
-          sortOrder: Number(fields.sortOrder || 0),
-          active: form.elements.active.checked,
-        },
-      });
-      toast("Perfil salvo e publicado.");
-      await renderRosterAdmin();
-    } catch (error) { toast(error.message, "error"); }
-    finally { submit.disabled = false; }
-  });
+  document.querySelector("#roster-add").addEventListener("click", () => openRosterEditor(null, data.categories));
   document.querySelectorAll("[data-roster-edit]").forEach((button) => button.addEventListener("click", () => {
     const profile = data.members.find((item) => item.discord_id === button.dataset.rosterEdit);
-    if (!profile) return;
-    form.elements.discordId.value = profile.discord_id;
-    form.elements.discordId.readOnly = true;
-    form.elements.displayName.value = profile.display_name;
-    form.elements.roleLabel.value = profile.role_label;
-    form.elements.categoryId.value = profile.category_id || "";
-    form.elements.bio.value = profile.bio;
-    form.elements.socialLinks.value = profile.socialLinks
-      .map((link) => `${link.label} | ${link.url}`).join("\n");
-    form.elements.musicTitle.value = profile.music_title;
-    form.elements.musicArtist.value = profile.music_artist;
-    form.elements.musicUrl.value = profile.music_url;
-    form.elements.musicCover.value = profile.music_cover;
-    form.elements.sortOrder.value = profile.sort_order;
-    form.elements.active.checked = profile.active;
-    document.querySelector("#roster-form-title").textContent = "Editar perfil";
-    form.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!profile?.discord) return toast("A conta não está mais disponível no servidor. Remova o perfil ou vincule um membro ativo.", "error");
+    openRosterEditor(profile, data.categories);
   }));
   document.querySelectorAll("[data-roster-delete]").forEach((button) => button.addEventListener("click", async () => {
     if (!window.confirm("Remover este perfil do elenco público?")) return;
@@ -817,7 +711,7 @@ async function renderRosterAdmin() {
     try {
       await api("/api/roster/categories", {
         method: "POST",
-        body: { name: fields.name, sortOrder: Number(fields.sortOrder || 0) },
+        body: { name: fields.name, sortOrder: (data.categories.length + 1) * 10 },
       });
       toast("Categoria criada.");
       await renderRosterAdmin();
@@ -845,6 +739,189 @@ async function renderRosterAdmin() {
       await renderRosterAdmin();
     } catch (error) { toast(error.message, "error"); }
   }));
+}
+
+function openRosterEditor(profile, categories) {
+  const isEditing = Boolean(profile);
+  const options = categories.map((category) =>
+    `<option value="${category.id}" ${Number(profile?.category_id) === Number(category.id) ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("");
+  const socials = profile?.socialLinks.map((link) => `${link.label} | ${link.url}`).join("\n") || "";
+  const statusLabel = profile?.active === false ? "Oculto da página pública" : "Visível na página pública";
+  showModal(`<header class="modal-head roster-editor-head">
+      <div><span class="eyebrow">${isEditing ? "ELENCO / PERFIL" : "ELENCO / NOVO PERFIL"}</span>
+        <h2 id="roster-editor-title">${isEditing ? "Editar integrante" : "Adicionar integrante"}</h2>
+        <p>${isEditing ? "Atualize os detalhes deste perfil." : "Encontre uma pessoa do servidor e configure como ela aparece no elenco."}</p></div>
+      <button class="icon-button" type="button" data-close-modal aria-label="Fechar">${icon("close")}</button>
+    </header>
+    <div class="roster-account-picker" id="roster-account-picker" ${isEditing ? "hidden" : ""}>
+      <label class="roster-field"><span>Buscar integrante no Discord</span>
+        <input class="input" id="roster-discord-search" type="search" autocomplete="off" placeholder="Nome, apelido ou ID Discord">
+      </label>
+      <p class="roster-hint">Digite pelo menos 2 caracteres. A conta será vinculada pelo ID, não pelo nome.</p>
+      <div class="roster-search-feedback" id="roster-search-feedback" role="status" aria-live="polite"></div>
+      <div class="roster-search-results" id="roster-search-results"></div>
+    </div>
+    <div class="roster-selected-account" id="roster-selected-account" ${isEditing ? "" : "hidden"}></div>
+    <form id="roster-profile-form" class="roster-profile-form" ${isEditing ? "" : "hidden"}>
+      <input type="hidden" name="discordId" value="${escapeHtml(profile?.discord_id || "")}">
+      <div class="roster-basic-fields">
+        <label class="roster-field"><span>Nome de exibição <small>Opcional</small></span>
+          <input class="input" name="displayName" maxlength="48" value="${escapeHtml(profile?.display_name || "")}" placeholder="${escapeHtml(profile?.discord?.displayName || "Usar apelido do servidor")}">
+        </label>
+        <label class="roster-field"><span>Função <small>Opcional</small></span>
+          <input class="input" name="roleLabel" maxlength="48" value="${escapeHtml(profile?.role_label || "")}" placeholder="${escapeHtml(profile?.discord?.roles?.[0] || "Usar cargo mais alto no Discord")}">
+        </label>
+        <label class="roster-field"><span>Categoria</span>
+          <select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select>
+        </label>
+      </div>
+      <details class="roster-advanced">
+        <summary>Biografia, links e música <span>Opcional</span></summary>
+        <div class="roster-advanced-content">
+          <label class="roster-field"><span>Biografia</span>
+            <textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Uma apresentação curta">${escapeHtml(profile?.bio || "")}</textarea>
+          </label>
+          <label class="roster-field"><span>Redes sociais <small>Um link por linha: Nome | https://...</small></span>
+            <textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/...">${escapeHtml(socials)}</textarea>
+          </label>
+          <div class="roster-music-fields">
+            <label class="roster-field"><span>Música</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Título"></label>
+            <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
+            <label class="roster-field roster-field-wide"><span>Áudio HTTPS</span><input class="input" name="musicUrl" type="url" value="${escapeHtml(profile?.music_url || "")}" placeholder="Link direto para áudio compatível"></label>
+            <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
+          </div>
+          <label class="roster-field roster-order-control"><span>Ordem de exibição</span><input class="input" name="sortOrder" type="number" min="0" max="10000" value="${profile?.sort_order ?? 0}"></label>
+          <p class="roster-hint">O áudio só começa quando o visitante clicar em reproduzir. Avatar, banner e status vêm do Discord.</p>
+        </div>
+      </details>
+      <footer class="roster-editor-footer">
+        <label class="roster-visibility"><input type="checkbox" name="active" ${profile?.active === false ? "" : "checked"}><span>${statusLabel}</span></label>
+        <div><button class="button" type="button" data-close-modal>Cancelar</button>
+          <button class="button primary" type="submit">${isEditing ? "Salvar alterações" : "Adicionar ao elenco"}</button></div>
+      </footer>
+    </form>`);
+  const modal = document.querySelector(".modal-backdrop .modal");
+  modal?.classList.add("roster-editor-modal");
+  modal?.setAttribute("aria-labelledby", "roster-editor-title");
+  const picker = document.querySelector("#roster-account-picker");
+  const selectedHolder = document.querySelector("#roster-selected-account");
+  const form = document.querySelector("#roster-profile-form");
+  const feedback = document.querySelector("#roster-search-feedback");
+  const results = document.querySelector("#roster-search-results");
+  const displayAccount = (member, changeable) => {
+    selectedHolder.innerHTML = `<div class="roster-selected-person">${avatar(member.avatar, member.displayName || member.username)}
+      <span><strong>${escapeHtml(member.displayName || member.username)}</strong><small>${escapeHtml(member.username)} · ${escapeHtml(member.id)}</small></span></div>
+      ${changeable ? '<button class="button small" type="button" id="roster-change-account">Trocar conta</button>' : '<span class="badge green">Conta vinculada</span>'}`;
+    selectedHolder.hidden = false;
+    form.elements.discordId.value = member.id;
+  };
+  if (isEditing) {
+    displayAccount({
+      id: profile.discord_id,
+      displayName: profile.discord.displayName,
+      username: profile.discord.username,
+      avatar: profile.discord.avatar,
+    }, false);
+  }
+  const changeAccount = () => {
+    selectedHolder.hidden = true;
+    picker.hidden = false;
+    form.hidden = true;
+    document.querySelector("#roster-discord-search").focus();
+  };
+  const saveButton = form.querySelector('[type="submit"]');
+  selectedHolder.addEventListener("click", (event) => {
+    if (event.target.closest("#roster-change-account")) changeAccount();
+  });
+  document.querySelector("#roster-discord-search")?.addEventListener("input", (event) => {
+    const query = event.currentTarget.value.trim();
+    clearTimeout(state.rosterSearchTimer);
+    results.innerHTML = "";
+    if (query.length < 2) {
+      feedback.textContent = "Digite pelo menos 2 caracteres.";
+      feedback.className = "roster-search-feedback";
+      return;
+    }
+    feedback.textContent = "Buscando no servidor…";
+    feedback.className = "roster-search-feedback loading";
+    state.rosterSearchTimer = window.setTimeout(async () => {
+      if (!document.querySelector("#roster-search-results")) return;
+      try {
+        const { members } = await api(`/api/roster/discord-members?q=${encodeURIComponent(query)}`);
+        if (!document.querySelector("#roster-search-results")) return;
+        if (document.querySelector("#roster-discord-search")?.value.trim() !== query) return;
+        if (!members.length) {
+          feedback.textContent = "Nenhum integrante encontrado.";
+          feedback.className = "roster-search-feedback";
+          return;
+        }
+        feedback.textContent = "";
+        feedback.className = "roster-search-feedback";
+        results.innerHTML = members.map((member) => `<button class="roster-search-result" type="button" data-roster-member="${escapeHtml(member.id)}">
+          ${avatar(member.avatar, member.displayName)}<span><strong>${escapeHtml(member.displayName)}</strong><small>${escapeHtml(member.username)} · ${escapeHtml(member.id)}</small></span>${icon("chevron")}
+        </button>`).join("");
+        results.querySelectorAll("[data-roster-member]").forEach((button) => button.addEventListener("click", () => {
+          const member = members.find((item) => item.id === button.dataset.rosterMember);
+          if (!member) return;
+          displayAccount(member, true);
+          picker.hidden = true;
+          form.hidden = false;
+          form.elements.displayName.focus();
+        }));
+      } catch (error) {
+        if (!document.querySelector("#roster-search-results")
+          || document.querySelector("#roster-discord-search")?.value.trim() !== query) return;
+        feedback.textContent = error.message;
+        feedback.className = "roster-search-feedback error";
+      }
+    }, 350);
+  });
+  form.addEventListener("change", (event) => {
+    if (event.target.name === "active") {
+      form.querySelector(".roster-visibility span").textContent = event.target.checked
+        ? "Visível na página pública" : "Oculto da página pública";
+    }
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form).entries());
+    const socialLines = fields.socialLinks.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (socialLines.some((line) => !line.includes("|"))) {
+      return toast("Use o formato Nome | https://... nos links sociais.", "error");
+    }
+    const socialLinks = socialLines.map((line) => {
+      const separator = line.indexOf("|");
+      return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
+    });
+    saveButton.disabled = true;
+    saveButton.textContent = "Salvando…";
+    try {
+      await api("/api/roster/members", {
+        method: "POST",
+        body: {
+          discordId: fields.discordId,
+          displayName: fields.displayName,
+          roleLabel: fields.roleLabel,
+          categoryId: fields.categoryId,
+          bio: fields.bio,
+          socialLinks,
+          musicTitle: fields.musicTitle,
+          musicArtist: fields.musicArtist,
+          musicUrl: fields.musicUrl,
+          musicCover: fields.musicCover,
+          sortOrder: Number(fields.sortOrder || 0),
+          active: form.elements.active.checked,
+        },
+      });
+      closeModal();
+      toast(isEditing ? "Perfil atualizado." : "Integrante adicionado ao elenco.");
+      await renderRosterAdmin();
+    } catch (error) {
+      toast(error.message, "error");
+      saveButton.disabled = false;
+      saveButton.textContent = isEditing ? "Salvar alterações" : "Adicionar ao elenco";
+    }
+  });
 }
 
 function renderLogs(mode = "all") {
