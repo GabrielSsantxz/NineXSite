@@ -202,7 +202,9 @@ async function getRosterDiscordProfile(guild, discordId) {
     globalName: user.globalName || user.username,
     displayName: member.displayName || user.globalName || user.username,
     avatar: user.displayAvatarURL({ size: 256 }),
-    banner: user.bannerURL({ size: 1024 }) || null,
+    banner: user.bannerURL({ size: 1024 })
+      || member.displayBannerURL({ size: 1024 })
+      || null,
     status: member.presence?.status || "unknown",
     roles: member.roles.cache.filter((role) => role.id !== guild.id)
       .sort((left, right) => right.position - left.position).map((role) => role.name),
