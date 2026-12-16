@@ -42,6 +42,11 @@
 .roster-card-copy strong, .roster-card-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .roster-card-copy strong { font-size: 12px; font-weight: 600; }
 .roster-card-copy span { margin-top: 3px; color: var(--muted); font-size: 10px; }
+.roster-card-copy .roster-card-activity { display: flex; align-items: center; gap: 5px; min-width: 0; color: #b7a4da; font-size: 9px; }
+.roster-card-copy .roster-card-activity > span, .roster-card-copy .roster-card-activity > strong { display: block; min-width: 0; margin: 0; overflow: hidden; font-size: inherit; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.roster-card-copy .roster-card-activity > span { flex: 0 0 auto; color: #8d7aa9; }
+.roster-card-copy .roster-card-activity > strong { flex: 1; }
+.roster-card-copy .roster-card-activity time { flex: 0 0 auto; color: #777681; font-size: 8px; font-variant-numeric: tabular-nums; }
 .roster-card-arrow { color: #6f6b78; transition: color .2s, transform .2s; }
 .roster-card-arrow svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .roster-card:hover .roster-card-arrow { color: #c0a3ff; }
@@ -83,6 +88,14 @@
 .roster-modal-status.online::before { background: #55c98d; }
 .roster-modal-status.idle::before { background: #e5b75e; }
 .roster-modal-status.dnd::before { background: #ee6678; }
+.roster-activity { display: flex; align-items: center; gap: 11px; margin-top: 13px; padding: 11px; border: 1px solid #ffffff0d; border-radius: 9px; background: #0c0c10; }
+.roster-activity-icon { display: grid; width: 38px; height: 38px; flex: 0 0 auto; place-items: center; border: 1px solid #8b5cf629; border-radius: 8px; color: #b69ae8; background: #17131f; }
+.roster-activity-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.roster-activity-copy { min-width: 0; flex: 1; }
+.roster-activity-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #a28acb; font-size: 9px; }
+.roster-activity-copy strong { display: block; margin-top: 3px; overflow: hidden; color: #e7e4eb; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.roster-activity-copy p { margin: 3px 0 0; overflow: hidden; color: #8d8995; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.roster-activity-time { color: #777681; font-size: 9px; font-variant-numeric: tabular-nums; }
 .roster-modal-bio { margin: 13px 0 0; color: #b6b4bd; font-size: 11px; line-height: 1.65; overflow-wrap: anywhere; }
 .roster-socials { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
 .roster-socials a { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid #ffffff10; border-radius: 6px; color: #c9c2d6; font-size: 10px; transition: border-color .18s, color .18s; }
@@ -140,6 +153,7 @@
   .roster-modal-avatar { width: 56px; height: 56px; }
   .roster-modal-heading h2 { font-size: 18px; }
   .roster-modal-status { font-size: 9px; }
+  .roster-activity { padding: 10px; }
   .roster-account-details { margin-top: 10px; }
 }
 @media (max-width: 370px) { .roster-grid { grid-template-columns: 1fr; } }

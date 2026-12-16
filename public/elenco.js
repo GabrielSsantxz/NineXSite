@@ -9,6 +9,7 @@ let currentAudio = null;
 let activeProfileId = null;
 let rosterRefreshTimeout = null;
 let rosterLoaded = false;
+let activityClock = null;
 
 function escapeRosterHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -34,6 +35,77 @@ function statusMarkup(status) {
 
 function memberRoleLabel(member, fallback = "Integrante") {
   return member.role_label || member.discord.roles[0] || fallback;
+}
+
+function activityTypeLabel(type) {
+  return ({ 0: "Jogando", 1: "Transmitindo", 2: "Ouvindo", 3: "Assistindo", 4: "Status", 5: "Competindo" })[type]
+    || "Atividade";
+}
+
+function activityTitle(activity) {
+  if (!activity) return "";
+  return activity.type === 2 ? activity.details || activity.name : activity.name || activity.details || activity.state;
+}
+
+function activitySubtitle(activity) {
+  if (!activity) return "";
+  const subtitle = activity.type === 2 ? activity.state : activity.details || activity.state;
+  return subtitle && subtitle !== activityTitle(activity) ? subtitle : "";
+}
+
+function formatActivityElapsed(startedAt) {
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds % 3600 / 60);
+  const remainder = seconds % 60;
+  return hours
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+    : `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
+function activityTimeMarkup(startedAt, compact = false) {
+  if (!Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt > Date.now()) return "";
+  const time = new Date(startedAt).toISOString();
+  return `<time class="${compact ? "roster-card-activity-time" : "roster-activity-time"}" datetime="${time}" data-activity-start="${startedAt}">${formatActivityElapsed(startedAt)}</time>`;
+}
+
+function updateActivityTimes() {
+  const timeElements = document.querySelectorAll("[data-activity-start]");
+  for (const element of timeElements) {
+    element.textContent = formatActivityElapsed(Number(element.dataset.activityStart));
+  }
+  if (!timeElements.length && activityClock) {
+    window.clearInterval(activityClock);
+    activityClock = null;
+  } else if (timeElements.length && !activityClock) {
+    activityClock = window.setInterval(updateActivityTimes, 1000);
+  }
+}
+
+function activityIconMarkup(type) {
+  const icons = {
+    0: '<path d="M6 9h12a4 4 0 0 1 3.8 5l-.7 2.2a2 2 0 0 1-3.3.8L15.5 14h-7l-2.3 3a2 2 0 0 1-3.3-.8L2.2 14A4 4 0 0 1 6 9Z"/><path d="M7 11v4m-2-2h4m7-1h.01M18 14h.01"/>',
+    1: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="m10 8 5 2.5-5 2.5zM8 21h8m-4-4v4"/>',
+    2: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
+    3: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m-3-10a3 3 0 1 1 6 0c0 2-3 3-3 3s-3-1-3-3Z"/>',
+    5: '<path d="M8 21h8m-4-4v4m-5-17h10v5a5 5 0 0 1-10 0V4Zm0 2H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4"/>',
+  };
+  const path = icons[type] || '<path d="M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4m0-12.8L17 7M7 17l-1.4 1.4"/><circle cx="12" cy="12" r="4"/>';
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+}
+
+function activityMarkup(activity) {
+  const title = activityTitle(activity);
+  if (!title) return "";
+  const subtitle = activitySubtitle(activity);
+  return `<section class="roster-activity" aria-label="Atividade no Discord">
+    <div class="roster-activity-icon">${activityIconMarkup(activity.type)}</div>
+    <div class="roster-activity-copy">
+      <div class="roster-activity-meta"><span>${activityTypeLabel(activity.type)}</span>${activityTimeMarkup(activity.startedAt)}</div>
+      <strong>${escapeRosterHtml(title)}</strong>
+      ${subtitle ? `<p>${escapeRosterHtml(subtitle)}</p>` : ""}
+    </div>
+  </section>`;
 }
 
 function roleChipsMarkup(roles = []) {
@@ -129,11 +201,16 @@ function renderRoster(data) {
       const name = member.display_name || member.discord.displayName || member.discord.globalName;
       return `<button class="roster-card" type="button" data-roster-profile="${escapeRosterHtml(member.discord_id)}" aria-label="Abrir perfil de ${escapeRosterHtml(name)}">
         <span class="roster-card-avatar">${rosterImage(member.discord.avatar, name)}${statusMarkup(member.discord.status)}</span>
-        <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(memberRoleLabel(member, group.name))}</span></span>
+        <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(memberRoleLabel(member, group.name))}</span>
+          ${member.discord.activity && activityTitle(member.discord.activity)
+            ? `<span class="roster-card-activity"><span>${escapeRosterHtml(activityTypeLabel(member.discord.activity.type))}</span><strong>${escapeRosterHtml(activityTitle(member.discord.activity))}</strong>${activityTimeMarkup(member.discord.activity.startedAt, true)}</span>`
+            : ""}
+        </span>
         <span class="roster-card-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></span>
       </button>`;
     }).join("")}</div>
-  </section>`).join("");
+    </section>`).join("");
+    updateActivityTimes();
 }
 
 function formatAudioTime(seconds) {
@@ -228,6 +305,7 @@ function renderProfile(member) {
           <a class="roster-discord-link" href="https://discord.com/users/${escapeRosterHtml(member.discord.id)}" target="_blank" rel="noopener noreferrer">Abrir perfil Discord <span aria-hidden="true">↗</span></a>
         </div>
         ${extraRoles.length ? `<div class="roster-role-list" aria-label="Outros cargos do Discord">${roleChipsMarkup(extraRoles)}</div>` : ""}
+        ${activityMarkup(member.discord.activity)}
         ${member.bio ? `<p class="roster-modal-bio">${escapeRosterHtml(member.bio).replace(/\n/g, "<br>")}</p>` : ""}
         ${socials ? `<nav class="roster-socials" aria-label="Redes sociais">${socials}</nav>` : ""}
         ${music}
@@ -245,6 +323,7 @@ function renderProfile(member) {
     if (event.target === backdrop) closeProfile();
   });
   closeButton.focus();
+  updateActivityTimes();
   setupPlayer();
 }
 
@@ -297,6 +376,15 @@ function updateOpenProfile(member) {
   } else {
     status?.remove();
   }
+  const activity = modalRoot.querySelector(".roster-activity");
+  const activityMarkupValue = activityMarkup(member.discord.activity);
+  if (activityMarkupValue) {
+    if (activity) activity.outerHTML = activityMarkupValue;
+    else modalRoot.querySelector(".roster-role-list, .roster-account-details").insertAdjacentHTML("afterend", activityMarkupValue);
+  } else {
+    activity?.remove();
+  }
+  updateActivityTimes();
 }
 
 function setupPlayer() {

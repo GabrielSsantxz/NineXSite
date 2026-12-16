@@ -23,6 +23,7 @@ const { applyModeration } = require("./moderation");
 const { recordActivity } = require("./audit");
 const { notifyStaff } = require("./notifications");
 const { stripRosterBio } = require("./roster-bio");
+const { rosterActivity } = require("./roster-presence");
 const {
   DEFAULT_TICKET_CATEGORIES,
   archiveTicketTranscript,
@@ -208,6 +209,7 @@ async function getRosterDiscordProfile(guild, discordId) {
       || member.displayBannerURL({ size: 1024 })
       || null,
     status: member.presence?.status || "unknown",
+    activity: rosterActivity(member.presence),
     roles: member.roles.cache.filter((role) => role.id !== guild.id)
       .sort((left, right) => right.position - left.position).map((role) => role.name),
   };
@@ -265,6 +267,7 @@ function rosterProfileResponse(profile, discord) {
       avatar: discord.avatar,
       banner: profile.discord_banner_url || discord.banner || null,
       status: discord.status,
+      activity: discord.activity,
       roles: discord.roles,
     } : null,
     socialLinks: JSON.parse(profile.social_links),
@@ -382,8 +385,8 @@ const client = new Client({
 client.on("userUpdate", (_before, user) => {
   invalidateRosterDiscordProfile(user.id);
 });
-client.on("presenceUpdate", (before, presence) => {
-  if (presence?.guild?.id === GUILD_ID && before?.status !== presence.status) {
+client.on("presenceUpdate", (_before, presence) => {
+  if (presence?.guild?.id === GUILD_ID) {
     invalidateRosterDiscordProfile(presence.userId, presence.guild.id);
   }
 });
