@@ -3,6 +3,8 @@ const {
   ButtonBuilder,
   ButtonStyle,
   ContainerBuilder,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
   MessageFlags,
   PermissionFlagsBits,
   SectionBuilder,
@@ -50,18 +52,18 @@ function rosterGroups(db, guildId) {
   })).filter((group) => group.members.length);
   const uncategorized = members.filter((member) => member.category_id === null);
   if (uncategorized.length) groups.push({ name: "Outros integrantes", members: uncategorized });
-  return { groups, memberCount: members.length };
+  return groups;
 }
 
 function groupText(group) {
   return `**${group.name} (${group.members.length})**\n${group.members.map((member) => `<@${member.discord_id}>`).join("\n")}`;
 }
 
-function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX") {
+function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX", guildIconUrl = null) {
   if (!publicUrl) throw new Error("Configure PUBLIC_URL antes de publicar o elenco no Discord.");
-  const { groups, memberCount } = rosterGroups(db, guildId);
+  const groups = rosterGroups(db, guildId);
   const rosterUrl = new URL("/elenco", publicUrl).toString();
-  const logoUrl = new URL("/ninex-logo.png", publicUrl).toString();
+  const bannerUrl = new URL("/roster-banner.png", publicUrl).toString();
   const descriptions = groups.length ? groups.map(groupText) : ["Nenhum integrante cadastrado no elenco."];
   const textChunks = [];
   let currentChunk = "";
@@ -76,17 +78,22 @@ function buildRosterAnnouncement(db, guildId, publicUrl, guildName = "NineX") {
   }
   if (currentChunk) textChunks.push(currentChunk);
 
+  const header = new SectionBuilder()
+    .addTextDisplayComponents(
+      new TextDisplayBuilder().setContent("# <:imageremovebgpreview:1526372429960843354> Elenco NineX"),
+      new TextDisplayBuilder().setContent(`Lista oficial do servidor ${guildName}.`),
+    );
+  if (guildIconUrl) {
+    header.setThumbnailAccessory(new ThumbnailBuilder({ media: { url: guildIconUrl } }));
+  }
+
   const container = new ContainerBuilder()
     .setAccentColor(0x8b5cf6)
-    .addSectionComponents(
-      new SectionBuilder()
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent("# 💎 Elenco NineX"),
-          new TextDisplayBuilder().setContent(
-            `${memberCount} ${memberCount === 1 ? "integrante" : "integrantes"} · ${guildName}`,
-          ),
-        )
-        .setThumbnailAccessory(new ThumbnailBuilder({ media: { url: logoUrl } })),
+    .addSectionComponents(header)
+    .addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder({ media: { url: bannerUrl } }),
+      ),
     )
     .addTextDisplayComponents(...textChunks.map((text) => new TextDisplayBuilder().setContent(text)))
     .addTextDisplayComponents(
@@ -158,7 +165,8 @@ async function syncRosterAnnouncement({ guild, db, publicUrl }) {
     throw new Error("O bot precisa de Ver Canal, Ler Histórico e Enviar Mensagens no canal do elenco.");
   }
 
-  const payload = buildRosterAnnouncement(db, guild.id, publicUrl, guild.name);
+  const guildIconUrl = guild.iconURL({ extension: "png", size: 128 });
+  const payload = buildRosterAnnouncement(db, guild.id, publicUrl, guild.name, guildIconUrl);
   if (messageId && messageChannelId === channelId) {
     const message = await fetchStoredMessage(guild, channelId, messageId);
     if (message) {

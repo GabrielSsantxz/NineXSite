@@ -50,6 +50,7 @@ function makeGuild() {
   const guild = {
     id: "guild",
     name: "NineX",
+    iconURL: () => "https://cdn.example/server-icon.png",
     client: { user: { id: "bot" } },
     channels: {
       fetch: async (id) => {
@@ -106,15 +107,23 @@ function readSetting(db, key) {
 
 test("builds a Components V2 roster with the website link and quiet member mentions", () => {
   const db = createDatabase();
-  const payload = buildRosterAnnouncement(db, "guild", "https://ninex.example", "NineX");
+  const payload = buildRosterAnnouncement(
+    db, "guild", "https://ninex.example", "NineX", "https://cdn.example/server-icon.png",
+  );
   const components = payload.components[0].toJSON().components;
   const text = JSON.stringify(components);
   const button = components.find((component) => component.type === 1).components[0];
+  const header = components.find((component) => component.type === 9);
+  const banner = components.find((component) => component.type === 12);
 
   assert.equal(payload.flags, MessageFlags.IsComponentsV2);
   assert.deepEqual(payload.allowedMentions, { parse: [] });
   assert.match(text, /Líderes \(1\)/);
   assert.match(text, /<@111111111111111111>/);
+  assert.match(text, /<:imageremovebgpreview:1526372429960843354>/);
+  assert.doesNotMatch(text, /\d+ integrantes?/);
+  assert.equal(header.accessory.media.url, "https://cdn.example/server-icon.png");
+  assert.equal(banner.items[0].media.url, "https://ninex.example/roster-banner.png");
   assert.equal(button.url, "https://ninex.example/elenco");
   assert.equal(button.label, "Abrir elenco no site");
   db.close();
