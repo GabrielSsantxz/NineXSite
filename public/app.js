@@ -858,6 +858,7 @@ function openRosterEditor(profile, categories) {
         <div class="roster-advanced-content">
           <label class="roster-field"><span>Biografia</span>
             <textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Uma apresentação curta">${escapeHtml(profile?.bio || "")}</textarea>
+            <small>Emojis e símbolos decorativos são removidos ao salvar.</small>
           </label>
           <div class="roster-field"><span>Redes sociais <small>Adicione até 8 links</small></span>
             <div class="roster-social-editor">

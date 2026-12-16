@@ -22,6 +22,7 @@ const {
 const { applyModeration } = require("./moderation");
 const { recordActivity } = require("./audit");
 const { notifyStaff } = require("./notifications");
+const { stripRosterBio } = require("./roster-bio");
 const {
   DEFAULT_TICKET_CATEGORIES,
   archiveTicketTranscript,
@@ -249,7 +250,7 @@ function rosterProfileResponse(profile, discord) {
     category_id: profile.category_id,
     display_name: profile.display_name,
     role_label: profile.role_label,
-    bio: profile.bio,
+    bio: stripRosterBio(profile.bio),
     music_title: profile.music_title,
     music_artist: profile.music_artist,
     music_url: profile.music_url,
@@ -4123,7 +4124,7 @@ app.post("/api/roster/members", mutating, authenticateStaff("roster.manage"), re
     const discordId = typeof body.discordId === "string" ? body.discordId.trim() : "";
     const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
     const roleLabel = typeof body.roleLabel === "string" ? body.roleLabel.trim() : "";
-    const bio = typeof body.bio === "string" ? body.bio.trim() : "";
+    const bio = typeof body.bio === "string" ? stripRosterBio(body.bio) : "";
     const sortOrder = body.sortOrder === undefined ? 0 : Number(body.sortOrder);
     const categoryId = body.categoryId === null || body.categoryId === undefined || body.categoryId === ""
       ? null : Number(body.categoryId);
