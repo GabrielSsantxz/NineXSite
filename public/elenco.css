@@ -5,6 +5,9 @@
 .roster-brand strong, .roster-brand small { display: block; }
 .roster-brand strong { font: 600 16px var(--display); letter-spacing: -.3px; }
 .roster-brand small { margin-top: 2px; color: var(--muted); font-size: 8px; letter-spacing: 1.3px; }
+.roster-topbar-actions { display: flex; align-items: center; gap: 12px; }
+.roster-sync-link { color: #b6a0e9; font-size: 11px; transition: color .18s; }
+.roster-sync-link:hover { color: #fff; }
 .roster-staff-link { color: #c9c4d2; }
 .roster-main { width: min(1060px, calc(100% - 48px)); margin: 0 auto; padding: clamp(38px, 6vw, 64px) 0 64px; }
 .roster-intro { margin-bottom: 36px; }
@@ -99,6 +102,8 @@
 @media (max-width: 900px) { .roster-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 @media (max-width: 640px) {
   .roster-topbar { height: 62px; padding: 0 17px; }
+  .roster-topbar-actions { gap: 8px; }
+  .roster-sync-link { font-size: 10px; }
   .roster-main { width: min(100% - 34px, 500px); padding-top: 42px; }
   .roster-intro { margin-bottom: 30px; }
   .roster-intro h1 { letter-spacing: -1.7px; }

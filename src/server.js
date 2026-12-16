@@ -262,7 +262,7 @@ function rosterProfileResponse(profile, discord) {
       globalName: discord.globalName,
       displayName: discord.displayName,
       avatar: discord.avatar,
-      banner: discord.banner,
+      banner: profile.discord_banner_url || discord.banner || null,
       status: discord.status,
       roles: discord.roles,
     } : null,
@@ -956,7 +956,8 @@ app.get("/auth/discord", oauthLimiter, (req, res) => {
   const state = crypto.randomBytes(32).toString("hex");
   req.session.oauthState = state;
   const requestedReturn = typeof req.query.next === "string" ? req.query.next : "";
-  req.session.oauthReturnTo = requestedReturn === "/appeal" || requestedReturn === "/report" || requestedReturn === "/ticket"
+  req.session.oauthReturnTo = requestedReturn === "/appeal" || requestedReturn === "/report"
+    || requestedReturn === "/ticket" || requestedReturn === "/elenco"
     || /^\/comunicacao(?:\?(?:room=[A-Za-z0-9-]+|join=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?))?$/.test(requestedReturn)
     || /^\/invite\/[A-Za-z0-9]+$/.test(requestedReturn)
     ? requestedReturn
@@ -1018,9 +1019,20 @@ app.get("/auth/discord/callback", oauthLimiter, asyncRoute(async (req, res) => {
       return res.redirect("/?login=not-member");
     } else throw error;
   }
+  if (member) {
+    const bannerUrl = typeof discordUser.banner === "string"
+      ? client.rest.cdn.banner(discordUser.id, discordUser.banner, { size: 1024 })
+      : "";
+    db.prepare(`
+      UPDATE roster_members SET discord_banner_url = ?
+      WHERE guild_id = ? AND discord_id = ?
+    `).run(bannerUrl, guild.id, discordUser.id);
+    invalidateRosterDiscordProfile(discordUser.id, guild.id);
+  }
   const access = member ? getActorAccess(member, db, guild.id) : { roleIds: [] };
   if (member) verifiedMembers.set(member.id, { member, expiresAt: Date.now() + 30_000 });
-  const memberPage = returnTo === "/appeal" || (["/report", "/ticket"].includes(returnTo) && Boolean(member))
+  const memberPage = returnTo === "/appeal" || returnTo === "/elenco"
+    || (["/report", "/ticket"].includes(returnTo) && Boolean(member))
     || /^\/comunicacao(?:\?(?:room|join)=[A-Za-z0-9-]+(?:&code=[A-Za-z0-9]+)?)?$/.test(returnTo)
     || /^\/invite\/[A-Za-z0-9]+$/.test(returnTo);
   if (!access.roleIds.length && !memberPage) return res.redirect("/?login=unauthorized");

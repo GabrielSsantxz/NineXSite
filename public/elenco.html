@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/styles.css?v=44">
-    <link rel="stylesheet" href="/elenco.css?v=7">
+    <link rel="stylesheet" href="/elenco.css?v=8">
   </head>
   <body class="roster-page">
     <header class="roster-topbar">
@@ -19,7 +19,10 @@
         <img src="/ninex-logo.png?v=3" alt="NineX">
         <span><strong>NineX</strong><small>COMUNIDADE</small></span>
       </a>
-      <a class="button small roster-staff-link" href="/">Painel da equipe</a>
+      <nav class="roster-topbar-actions" aria-label="Ações do elenco">
+        <a class="roster-sync-link" href="/auth/discord?next=%2Felenco">Sincronizar banner</a>
+        <a class="button small roster-staff-link" href="/">Painel da equipe</a>
+      </nav>
     </header>
     <main class="roster-main">
       <section class="roster-intro">

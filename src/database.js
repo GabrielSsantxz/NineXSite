@@ -516,6 +516,7 @@ db.exec(`
     music_url TEXT NOT NULL DEFAULT '',
     music_cover TEXT NOT NULL DEFAULT '',
     banner_url TEXT NOT NULL DEFAULT '',
+    discord_banner_url TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -529,6 +530,7 @@ db.exec(`
 for (const [table, column, definition] of [
   ["moderation_actions", "evidence_url", "TEXT"],
   ["roster_members", "banner_url", "TEXT NOT NULL DEFAULT ''"],
+  ["roster_members", "discord_banner_url", "TEXT NOT NULL DEFAULT ''"],
   ["moderation_appeals", "member_avatar", "TEXT"],
   ["moderation_appeals", "assignee_id", "TEXT"],
   ["moderation_appeals", "assignee_tag", "TEXT"],
