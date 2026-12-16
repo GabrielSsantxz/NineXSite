@@ -32,7 +32,7 @@ test("uses a custom Discord status when there is no other activity", () => {
     activities: [{ type: 4, state: "Disponível para conversar" }],
   }), {
     type: 4,
-    name: "Custom Status",
+    name: "",
     details: "Disponível para conversar",
     state: "",
     imageUrl: null,
@@ -45,6 +45,17 @@ test("returns no activity for offline or empty presences", () => {
   assert.equal(rosterActivity(null), null);
   assert.equal(rosterActivity({ activities: [] }), null);
   assert.equal(rosterActivity({ activities: [{ type: 0, name: "" }] }), null);
+});
+
+test("switches to another activity after the previous one ends", () => {
+  const presence = (activities) => rosterActivity({ activities });
+  assert.equal(presence([
+    { type: 0, name: "Game A" },
+    { type: 2, name: "Spotify", details: "Track B", state: "Artist" },
+  ]).name, "Game A");
+  assert.equal(presence([
+    { type: 2, name: "Spotify", details: "Track B", state: "Artist" },
+  ]).details, "Track B");
 });
 
 test("ignores activity artwork outside Discord and supported platform image hosts", () => {

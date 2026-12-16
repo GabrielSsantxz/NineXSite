@@ -10,6 +10,7 @@ let activeProfileId = null;
 let rosterRefreshTimeout = null;
 let rosterLoaded = false;
 let activityClock = null;
+let rosterRequestId = 0;
 
 function escapeRosterHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -38,17 +39,18 @@ function memberRoleLabel(member, fallback = "Integrante") {
 }
 
 function activityTypeLabel(type) {
-  return ({ 0: "Jogando", 1: "Transmitindo", 2: "Ouvindo", 3: "Assistindo", 4: "Status", 5: "Competindo" })[type]
+  return ({ 0: "Jogando", 1: "Transmitindo", 2: "Ouvindo", 3: "Assistindo", 4: "Status personalizado", 5: "Competindo" })[type]
     || "Atividade";
 }
 
 function activityTitle(activity) {
   if (!activity) return "";
+  if (activity.type === 4) return activity.details || activity.state;
   return activity.type === 2 ? activity.details || activity.name : activity.name || activity.details || activity.state;
 }
 
 function activitySubtitle(activity) {
-  if (!activity) return "";
+  if (!activity || activity.type === 4) return "";
   const subtitle = activity.type === 2 ? activity.state : activity.details || activity.state;
   return subtitle && subtitle !== activityTitle(activity) ? subtitle : "";
 }
@@ -516,10 +518,12 @@ document.addEventListener("error", (event) => {
 }, true);
 
 async function loadRoster({ quiet = false } = {}) {
+  const requestId = ++rosterRequestId;
   if (!quiet) content.innerHTML = '<div class="roster-loading"><span></span><span></span><span></span></div>';
   try {
     const response = await fetch("/api/roster", { cache: "no-store", headers: { Accept: "application/json" } });
     const data = await response.json();
+    if (requestId !== rosterRequestId) return;
     if (!response.ok) throw new Error(data.error || "Não foi possível carregar o elenco.");
     const openProfileId = activeProfileId;
     renderRoster(data);
@@ -529,6 +533,7 @@ async function loadRoster({ quiet = false } = {}) {
       else closeProfile();
     }
   } catch (error) {
+    if (requestId !== rosterRequestId) return;
     if (quiet) {
       console.error("Falha ao atualizar o elenco em tempo real:", error);
       return;

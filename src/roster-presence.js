@@ -29,7 +29,7 @@ function rosterActivity(presence) {
 
   const isCustomStatus = selected.type === 4;
   const text = (value) => typeof value === "string" ? value.trim().slice(0, 128) : "";
-  const name = isCustomStatus ? "Custom Status" : text(selected.name);
+  const name = isCustomStatus ? "" : text(selected.name);
   const details = text(isCustomStatus ? selected.state : selected.details);
   const state = isCustomStatus ? "" : text(selected.state);
   if (!name && !details && !state) return null;
