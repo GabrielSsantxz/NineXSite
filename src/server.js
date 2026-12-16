@@ -37,6 +37,16 @@ const { AppealFilterError, getAppealMetrics, listAppeals, parseAppealFilters } =
 const { isSafeAutoRole } = require("./automations");
 const { startBot } = require("./bot");
 const {
+  isValidRosterAudio,
+  parseDiscordMessageLink,
+  rosterAudioContentType,
+  rosterAudioExtension,
+  rosterAudioFilename,
+  rosterAudioUrl,
+  rosterDiscordAudioParts,
+  rosterDiscordAudioUrl,
+} = require("./roster-audio");
+const {
   streamSettings,
   makeCode,
   normalizeGuestName,
@@ -65,12 +75,19 @@ const MAX_TICKET_ATTACHMENT_TOTAL_SIZE = 50 * 1024 * 1024;
 const REPORT_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "report-attachments");
 const APPEAL_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "appeal-attachments");
 const TICKET_ATTACHMENT_DIRECTORY = path.join(path.dirname(db.name), "ticket-attachments");
+const ROSTER_AUDIO_DIRECTORY = path.join(path.dirname(db.name), "roster-audio");
+const MAX_ROSTER_AUDIO_FILE_SIZE = 20 * 1024 * 1024;
+const ROSTER_AUDIO_MIME_TYPES = new Set([
+  "audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/ogg",
+  "audio/wav", "audio/x-wav", "audio/webm", "audio/flac", "audio/x-flac",
+]);
 
 db.prepare("UPDATE stream_members SET left_at = datetime('now') WHERE left_at IS NULL").run();
 db.prepare("UPDATE stream_rooms SET broadcaster_id = NULL WHERE status = 'active' AND broadcaster_id IS NOT NULL").run();
 fs.mkdirSync(REPORT_ATTACHMENT_DIRECTORY, { recursive: true });
 fs.mkdirSync(APPEAL_ATTACHMENT_DIRECTORY, { recursive: true });
 fs.mkdirSync(TICKET_ATTACHMENT_DIRECTORY, { recursive: true });
+fs.mkdirSync(ROSTER_AUDIO_DIRECTORY, { recursive: true });
 
 const reportAttachmentTypes = new Set([
   "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp",
@@ -120,6 +137,22 @@ const ticketAttachmentUpload = createAttachmentUpload(TICKET_ATTACHMENT_DIRECTOR
   files: MAX_TICKET_ATTACHMENT_FILES,
   typeError: "Anexe imagens, vídeos ou documentos em PDF, TXT, CSV, DOC, DOCX, XLS, XLSX, PPT, PPTX ou RTF.",
 });
+const rosterAudioUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, ROSTER_AUDIO_DIRECTORY),
+    filename: (_req, file, callback) => callback(null, `${crypto.randomUUID()}.${rosterAudioExtension(file.mimetype)}`),
+  }),
+  limits: { fileSize: MAX_ROSTER_AUDIO_FILE_SIZE, files: 1, fields: 24, parts: 26 },
+  fileFilter: (_req, file, callback) => {
+    if (!ROSTER_AUDIO_MIME_TYPES.has(file.mimetype)) {
+      return callback(Object.assign(
+        new Error("Use um arquivo MP3, M4A, AAC, OGG, WAV, WebM ou FLAC."),
+        { status: 400 },
+      ));
+    }
+    return callback(null, true);
+  },
+});
 
 function managedRoleIds(guildId) {
   const savedRoleIds = db.prepare(
@@ -156,6 +189,35 @@ async function getRosterDiscordProfile(guild, discordId) {
   };
   rosterProfileCache.set(discordId, { profile, expiresAt: Date.now() + ROSTER_PROFILE_CACHE_MS });
   return profile;
+}
+
+async function fetchDiscordAudioAttachment(guild, { channelId, messageId, attachmentId }) {
+  try {
+    const channel = await guild.channels.fetch(channelId);
+    if (!channel?.isTextBased() || !channel.messages) return null;
+    const message = await channel.messages.fetch(messageId);
+    const supportedExtensions = new Set(["mp3", "m4a", "aac", "ogg", "wav", "webm", "flac"]);
+    const isSupported = (attachment) => {
+      const contentType = (attachment.contentType || "").split(";")[0].toLowerCase();
+      const extension = path.extname(attachment.name || "").slice(1).toLowerCase();
+      if (!ROSTER_AUDIO_MIME_TYPES.has(contentType) && !supportedExtensions.has(extension)) return false;
+      try {
+        const attachmentUrl = new URL(attachment.url);
+        return attachmentUrl.protocol === "https:"
+          && ["cdn.discordapp.com", "media.discordapp.net"].includes(attachmentUrl.hostname);
+      } catch {
+        return false;
+      }
+    };
+    if (attachmentId) {
+      const attachment = message.attachments.get(attachmentId);
+      return attachment && isSupported(attachment) ? attachment : null;
+    }
+    return message.attachments.find(isSupported) || null;
+  } catch (error) {
+    if ([10003, 10008, 50001, 50013].includes(error.code)) return null;
+    throw error;
+  }
 }
 
 function rosterProfileResponse(profile, discord) {
@@ -368,6 +430,23 @@ function receiveAttachments(upload) {
     }).catch(next);
   });
 }
+
+function receiveRosterAudio(req, res, next) {
+  rosterAudioUpload.single("musicFile")(req, res, (error) => {
+    if (!error) return next();
+    void removePendingFiles(req.file ? [req.file] : [], "áudio do elenco").then(() => {
+      if (error instanceof multer.MulterError) {
+        const tooLarge = error.code === "LIMIT_FILE_SIZE";
+        return res.status(tooLarge ? 413 : 400).json({
+          error: tooLarge ? "O arquivo de áudio deve ter no máximo 20 MB." : "Envie apenas um arquivo de áudio.",
+        });
+      }
+      if (error.status === 400) return res.status(400).json({ error: error.message });
+      return next(error);
+    }).catch(next);
+  });
+}
+
 const receiveReportAttachments = receiveAttachments(reportAttachmentUpload);
 const receiveAppealAttachments = receiveAttachments(appealAttachmentUpload);
 const receiveTicketAttachments = receiveAttachments(ticketAttachmentUpload);
@@ -3713,6 +3792,61 @@ app.post("/internal/moderation", asyncRoute(async (req, res) => {
   res.status(201).json(result);
 }));
 
+async function removeUnusedRosterAudio(url) {
+  const filename = rosterAudioFilename(url);
+  if (!filename || db.prepare("SELECT 1 FROM roster_members WHERE music_url = ? LIMIT 1").get(url)) return;
+  try {
+    await fsPromises.unlink(path.join(ROSTER_AUDIO_DIRECTORY, filename));
+  } catch (error) {
+    if (error.code !== "ENOENT") console.error("Falha ao remover áudio antigo do elenco:", error);
+  }
+}
+
+const rosterAudioLimiter = rateLimit({ windowMs: 60 * 1000, limit: 180, standardHeaders: "draft-8", legacyHeaders: false });
+
+app.get("/api/roster/audio/:filename", rosterAudioLimiter, (req, res) => {
+  const contentType = rosterAudioContentType(req.params.filename);
+  const musicUrl = rosterAudioUrl(req.params.filename);
+  if (!contentType || !db.prepare(`
+    SELECT 1 FROM roster_members WHERE music_url = ? AND is_active = 1 LIMIT 1
+  `).get(musicUrl)) {
+    return res.status(404).json({ error: "Áudio não encontrado." });
+  }
+  res.set({
+    "Cache-Control": "public, max-age=300",
+    "Content-Type": contentType,
+    "Content-Disposition": "inline",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.sendFile(req.params.filename, { root: ROSTER_AUDIO_DIRECTORY }, (error) => {
+    if (!error) return;
+    if (res.headersSent) {
+      console.error("Falha ao transmitir áudio do elenco:", error);
+      return res.destroy(error);
+    }
+    if (error.statusCode === 404) return res.status(404).json({ error: "Áudio não encontrado." });
+    return apiError(res, error);
+  });
+});
+
+app.get("/api/roster/discord-audio/:channelId/:messageId/:attachmentId", rosterAudioLimiter, asyncRoute(async (req, res) => {
+  const musicUrl = rosterDiscordAudioUrl(req.params.channelId, req.params.messageId, req.params.attachmentId);
+  const reference = rosterDiscordAudioParts(musicUrl);
+  if (!reference || !db.prepare(`
+    SELECT 1 FROM roster_members WHERE music_url = ? AND is_active = 1 LIMIT 1
+  `).get(musicUrl)) {
+    return res.status(404).json({ error: "Áudio não encontrado." });
+  }
+  if (!GUILD_ID || !client.isReady()) {
+    return res.status(503).json({ error: "O bot Discord está indisponível para reproduzir este anexo." });
+  }
+  const guild = await client.guilds.fetch(GUILD_ID);
+  const attachment = await fetchDiscordAudioAttachment(guild, reference);
+  if (!attachment) return res.status(404).json({ error: "O áudio não está mais disponível no Discord." });
+  res.set("Cache-Control", "no-store");
+  res.redirect(302, attachment.url);
+}));
+
 const publicRosterLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false });
 
 app.get("/api/roster", publicRosterLimiter, asyncRoute(async (req, res) => {
@@ -3842,95 +3976,146 @@ app.delete("/api/roster/categories/:id", mutating, authenticateStaff("roster.man
   res.json({ ok: true });
 });
 
-app.post("/api/roster/members", mutating, authenticateStaff("roster.manage"), asyncRoute(async (req, res) => {
-  const body = req.body;
-  const discordId = typeof body.discordId === "string" ? body.discordId.trim() : "";
-  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-  const roleLabel = typeof body.roleLabel === "string" ? body.roleLabel.trim() : "";
-  const bio = typeof body.bio === "string" ? body.bio.trim() : "";
-  const sortOrder = body.sortOrder === undefined ? 0 : Number(body.sortOrder);
-  const categoryId = body.categoryId === null || body.categoryId === undefined || body.categoryId === ""
-    ? null : Number(body.categoryId);
-  const musicTitle = typeof body.musicTitle === "string" ? body.musicTitle.trim() : "";
-  const musicArtist = typeof body.musicArtist === "string" ? body.musicArtist.trim() : "";
-  const musicUrl = typeof body.musicUrl === "string" ? body.musicUrl.trim() : "";
-  const musicCover = typeof body.musicCover === "string" ? body.musicCover.trim() : "";
-  const socials = body.socialLinks === undefined ? [] : body.socialLinks;
-  const parseHttpsUrl = (value) => {
-    if (!value) return "";
-    if (typeof value !== "string" || value.length > 2048) return null;
-    try {
-      const url = new URL(value);
-      return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
-    } catch {
-      return null;
+app.post("/api/roster/members", mutating, authenticateStaff("roster.manage"), receiveRosterAudio, asyncRoute(async (req, res) => {
+  let keepUploadedAudio = false;
+  try {
+    const body = req.body || {};
+    const discordId = typeof body.discordId === "string" ? body.discordId.trim() : "";
+    const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+    const roleLabel = typeof body.roleLabel === "string" ? body.roleLabel.trim() : "";
+    const bio = typeof body.bio === "string" ? body.bio.trim() : "";
+    const sortOrder = body.sortOrder === undefined ? 0 : Number(body.sortOrder);
+    const categoryId = body.categoryId === null || body.categoryId === undefined || body.categoryId === ""
+      ? null : Number(body.categoryId);
+    const musicTitle = typeof body.musicTitle === "string" ? body.musicTitle.trim() : "";
+    const musicArtist = typeof body.musicArtist === "string" ? body.musicArtist.trim() : "";
+    const musicUrl = req.file ? rosterAudioUrl(req.file.filename)
+      : typeof body.musicUrl === "string" ? body.musicUrl.trim() : "";
+    const musicCover = typeof body.musicCover === "string" ? body.musicCover.trim() : "";
+    const previousProfile = db.prepare("SELECT music_url FROM roster_members WHERE guild_id = ? AND discord_id = ?")
+      .get(req.staff.guild.id, discordId);
+    let socials = body.socialLinks === undefined ? [] : body.socialLinks;
+    if (typeof socials === "string") {
+      try {
+        socials = JSON.parse(socials);
+      } catch {
+        socials = null;
+      }
     }
-  };
-  const safeMusicUrl = parseHttpsUrl(musicUrl);
-  const safeMusicCover = parseHttpsUrl(musicCover);
-  const normalizedSocials = Array.isArray(socials) && socials.length <= 8
-    ? socials.map((link) => ({
-      label: typeof link?.label === "string" ? link.label.trim() : "",
-      url: parseHttpsUrl(link?.url),
-    }))
-    : null;
-  if (!/^\d{17,20}$/.test(discordId) || displayName.length > 48 || roleLabel.length > 48
-    || bio.length > 1500 || !Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 10_000
-    || (categoryId !== null && (!Number.isSafeInteger(categoryId) || categoryId < 1))
-    || (categoryId !== null && !db.prepare("SELECT 1 FROM roster_categories WHERE id = ? AND guild_id = ?")
-      .get(categoryId, req.staff.guild.id))
-    || safeMusicUrl === null || safeMusicCover === null
-    || (musicUrl && (!musicTitle || !musicArtist))
-    || musicTitle.length > 100 || musicArtist.length > 100
-    || !normalizedSocials || normalizedSocials.some((link) =>
-      !link.label || link.label.length > 32 || !link.url)) {
-    return res.status(400).json({ error: "Revise o ID Discord, os campos do perfil e os links HTTPS informados." });
+    const parseHttpsUrl = (value) => {
+      if (!value) return "";
+      if (typeof value !== "string" || value.length > 2048) return null;
+      try {
+        const url = new URL(value);
+        return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
+      } catch {
+        return null;
+      }
+    };
+    const discordMessageLink = req.file ? null : parseDiscordMessageLink(musicUrl);
+    const isStoredAudioUrl = Boolean(rosterAudioFilename(musicUrl)
+      || (rosterDiscordAudioParts(musicUrl) && previousProfile?.music_url === musicUrl));
+    let safeMusicUrl = isStoredAudioUrl ? musicUrl : parseHttpsUrl(musicUrl);
+    if (discordMessageLink) {
+      if (discordMessageLink.guildId !== req.staff.guild.id) {
+        return res.status(400).json({ error: "Use um link de mensagem do servidor configurado." });
+      }
+      const attachment = await fetchDiscordAudioAttachment(req.staff.guild, discordMessageLink);
+      if (!attachment) {
+        return res.status(400).json({ error: "Não encontrei um anexo de áudio acessível nessa mensagem do Discord." });
+      }
+      safeMusicUrl = rosterDiscordAudioUrl(
+        discordMessageLink.channelId,
+        discordMessageLink.messageId,
+        attachment.id,
+      );
+    }
+    const safeMusicCover = parseHttpsUrl(musicCover);
+    const normalizedSocials = Array.isArray(socials) && socials.length <= 8
+      ? socials.map((link) => ({
+        label: typeof link?.label === "string" ? link.label.trim() : "",
+        url: parseHttpsUrl(link?.url),
+      }))
+      : null;
+    if (req.file) {
+      if (!req.file.size) return res.status(400).json({ error: "O arquivo de áudio está vazio." });
+      const handle = await fsPromises.open(req.file.path, "r");
+      const signature = Buffer.alloc(16);
+      try {
+        await handle.read(signature, 0, signature.length, 0);
+      } finally {
+        await handle.close();
+      }
+      if (!isValidRosterAudio(req.file.mimetype, req.file.size, signature)) {
+        return res.status(400).json({ error: "O arquivo enviado não corresponde a um formato de áudio compatível." });
+      }
+    }
+    if (!/^\d{17,20}$/.test(discordId) || displayName.length > 48 || roleLabel.length > 48
+      || bio.length > 1500 || !Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 10_000
+      || (categoryId !== null && (!Number.isSafeInteger(categoryId) || categoryId < 1))
+      || (categoryId !== null && !db.prepare("SELECT 1 FROM roster_categories WHERE id = ? AND guild_id = ?")
+        .get(categoryId, req.staff.guild.id))
+      || safeMusicUrl === null || safeMusicCover === null
+      || (musicUrl && (!musicTitle || !musicArtist))
+      || musicTitle.length > 100 || musicArtist.length > 100
+      || !normalizedSocials || normalizedSocials.some((link) =>
+        !link.label || link.label.length > 32 || !link.url)) {
+      return res.status(400).json({ error: "Revise o ID Discord, os campos do perfil e os links HTTPS informados." });
+    }
+    const exists = Boolean(previousProfile);
+    if (!exists && db.prepare("SELECT COUNT(*) AS count FROM roster_members WHERE guild_id = ?")
+      .get(req.staff.guild.id).count >= 100) {
+      return res.status(409).json({ error: "O elenco pode ter no máximo 100 integrantes." });
+    }
+    const discordProfile = await getRosterDiscordProfile(req.staff.guild, discordId);
+    if (!discordProfile) return res.status(404).json({ error: "Esta conta não é membro do servidor configurado." });
+    const active = body.active === undefined ? true
+      : body.active === true || body.active === "true" ? true
+        : body.active === false || body.active === "false" ? false : null;
+    if (active === null) return res.status(400).json({ error: "O estado de exibição do perfil é inválido." });
+    db.prepare(`
+      INSERT INTO roster_members (
+        guild_id, discord_id, category_id, display_name, role_label, bio, social_links,
+        music_title, music_artist, music_url, music_cover, sort_order, is_active, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+        category_id = excluded.category_id, display_name = excluded.display_name,
+        role_label = excluded.role_label, bio = excluded.bio, social_links = excluded.social_links,
+        music_title = excluded.music_title, music_artist = excluded.music_artist,
+        music_url = excluded.music_url, music_cover = excluded.music_cover,
+        sort_order = excluded.sort_order, is_active = excluded.is_active,
+        updated_at = datetime('now')
+    `).run(req.staff.guild.id, discordId, categoryId, displayName, roleLabel, bio,
+      JSON.stringify(normalizedSocials), musicTitle, musicArtist, safeMusicUrl, safeMusicCover,
+      sortOrder, active ? 1 : 0);
+    keepUploadedAudio = Boolean(req.file);
+    if (previousProfile?.music_url && previousProfile.music_url !== safeMusicUrl) {
+      await removeUnusedRosterAudio(previousProfile.music_url);
+    }
+    recordActivity({
+      guildId: req.staff.guild.id,
+      actorId: req.staff.user.id,
+      actorTag: req.staff.user.tag,
+      targetId: discordId,
+      targetTag: displayName || discordProfile.displayName,
+      action: "roster_profile_updated",
+      reason: `${exists ? "Perfil do elenco atualizado" : "Perfil adicionado ao elenco"}: ${displayName || discordProfile.displayName}.`,
+    });
+    events.emit("update", { type: "roster", memberId: discordId });
+    res.status(exists ? 200 : 201).json({ ok: true });
+  } finally {
+    if (req.file && !keepUploadedAudio) await removePendingFiles([req.file], "áudio do elenco");
   }
-  const exists = db.prepare("SELECT 1 FROM roster_members WHERE guild_id = ? AND discord_id = ?")
-    .get(req.staff.guild.id, discordId);
-  if (!exists && db.prepare("SELECT COUNT(*) AS count FROM roster_members WHERE guild_id = ?")
-    .get(req.staff.guild.id).count >= 100) {
-    return res.status(409).json({ error: "O elenco pode ter no máximo 100 integrantes." });
-  }
-  const discordProfile = await getRosterDiscordProfile(req.staff.guild, discordId);
-  if (!discordProfile) return res.status(404).json({ error: "Esta conta não é membro do servidor configurado." });
-  const active = body.active === undefined ? true : body.active;
-  if (typeof active !== "boolean") return res.status(400).json({ error: "O estado de exibição do perfil é inválido." });
-  db.prepare(`
-    INSERT INTO roster_members (
-      guild_id, discord_id, category_id, display_name, role_label, bio, social_links,
-      music_title, music_artist, music_url, music_cover, sort_order, is_active, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-    ON CONFLICT(guild_id, discord_id) DO UPDATE SET
-      category_id = excluded.category_id, display_name = excluded.display_name,
-      role_label = excluded.role_label, bio = excluded.bio, social_links = excluded.social_links,
-      music_title = excluded.music_title, music_artist = excluded.music_artist,
-      music_url = excluded.music_url, music_cover = excluded.music_cover,
-      sort_order = excluded.sort_order, is_active = excluded.is_active,
-      updated_at = datetime('now')
-  `).run(req.staff.guild.id, discordId, categoryId, displayName, roleLabel, bio,
-    JSON.stringify(normalizedSocials), musicTitle, musicArtist, safeMusicUrl, safeMusicCover,
-    sortOrder, active ? 1 : 0);
-  recordActivity({
-    guildId: req.staff.guild.id,
-    actorId: req.staff.user.id,
-    actorTag: req.staff.user.tag,
-    targetId: discordId,
-    targetTag: displayName || discordProfile.displayName,
-    action: "roster_profile_updated",
-    reason: `${exists ? "Perfil do elenco atualizado" : "Perfil adicionado ao elenco"}: ${displayName || discordProfile.displayName}.`,
-  });
-  events.emit("update", { type: "roster", memberId: discordId });
-  res.status(exists ? 200 : 201).json({ ok: true });
 }));
 
-app.delete("/api/roster/members/:discordId", mutating, authenticateStaff("roster.manage"), (req, res) => {
+app.delete("/api/roster/members/:discordId", mutating, authenticateStaff("roster.manage"), asyncRoute(async (req, res) => {
   const profile = db.prepare(`
-    SELECT discord_id, display_name FROM roster_members WHERE guild_id = ? AND discord_id = ?
+    SELECT discord_id, display_name, music_url FROM roster_members WHERE guild_id = ? AND discord_id = ?
   `).get(req.staff.guild.id, req.params.discordId);
   if (!profile) return res.status(404).json({ error: "Perfil do elenco não encontrado." });
   db.prepare("DELETE FROM roster_members WHERE guild_id = ? AND discord_id = ?")
     .run(req.staff.guild.id, profile.discord_id);
+  await removeUnusedRosterAudio(profile.music_url);
   recordActivity({
     guildId: req.staff.guild.id,
     actorId: req.staff.user.id,
@@ -3942,7 +4127,7 @@ app.delete("/api/roster/members/:discordId", mutating, authenticateStaff("roster
   });
   events.emit("update", { type: "roster", memberId: profile.discord_id });
   res.json({ ok: true });
-});
+}));
 
 app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));
 app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));

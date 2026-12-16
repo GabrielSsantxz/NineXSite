@@ -251,12 +251,27 @@ tbody tr:hover { background: #17161d; }
 .roster-category-list { display: grid; gap: 7px; }
 .roster-category-row { display: grid; grid-template-columns: minmax(0,1fr) 70px auto auto; gap: 7px; }
 .roster-category-row .input { min-height: 33px; }
-.roster-category-row .roster-order { width: 70px; }
+.roster-category-row .roster-number-stepper { width: 70px; }
+.roster-number-stepper { display: grid; width: 100%; min-width: 0; grid-template-columns: 30px minmax(0,1fr) 30px; align-items: center; gap: 4px; }
+.roster-number-stepper > input[type="number"] { min-width: 0; min-height: 36px; padding: 6px 3px; border-radius: 7px; text-align: center; font-variant-numeric: tabular-nums; appearance: textfield; -moz-appearance: textfield; }
+.roster-number-stepper > input[type="number"]::-webkit-inner-spin-button,
+.roster-number-stepper > input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; -webkit-appearance: none; }
+.roster-number-button { display: grid; width: 30px; height: 30px; place-items: center; padding: 0; border: 1px solid #ffffff12; border-radius: 7px; color: #aaa3b3; background: #17151b; cursor: pointer; transition: color .14s, border-color .14s, background .14s; }
+.roster-number-button:hover { border-color: #8b5cf65c; color: #e6d9ff; background: #8b5cf610; }
+.roster-number-button:focus-visible { outline: 2px solid #b391d0; outline-offset: 2px; }
+.roster-number-button svg { width: 12px; height: 12px; }
 .modal.roster-editor-modal { width: min(100%, 560px); max-height: min(90vh, 760px); padding: 21px; }
 .modal-head.roster-editor-head { margin-bottom: 17px; }
 .roster-editor-head .eyebrow { margin-bottom: 6px; font-size: 9px; }
 .roster-editor-head h2 { font-size: 18px; }
 .roster-editor-head p { max-width: 400px; }
+.roster-wizard-progress { display: flex; align-items: center; gap: 10px; margin-top: 12px; color: #bda5ef; font-size: 9px; }
+.roster-wizard-progress i { width: 72px; height: 3px; overflow: hidden; border-radius: 3px; background: #302b38; }
+.roster-wizard-progress i::before { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #6d28d9, #b995ed); content: ""; transform: scaleX(.5); transform-origin: left; transition: transform .18s; }
+.roster-wizard-progress.is-complete i::before { transform: scaleX(1); }
+.roster-form-section-title { display: grid; gap: 4px; }
+.roster-form-section-title span { color: #eee9f2; font: 550 12px var(--display); }
+.roster-form-section-title small { color: var(--muted); font-size: 9px; }
 .roster-account-picker { padding: 14px; border: 1px solid #2a2731; border-radius: 10px; background: #0e0d12; }
 .roster-account-picker[hidden], .roster-profile-form[hidden], .roster-selected-account[hidden] { display: none !important; }
 .roster-field { display: grid; min-width: 0; gap: 6px; color: #d3cfda; font-size: 10px; }
@@ -296,6 +311,28 @@ tbody tr:hover { background: #17161d; }
 .roster-music-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .roster-field-wide { grid-column: 1 / -1; }
 .roster-order-control { max-width: 150px; }
+.roster-order-control > label { color: #d3cfda; font-size: 10px; }
+.roster-music-editor { display: grid; gap: 10px; padding: 12px; border: 1px solid #ffffff11; border-radius: 10px; background: #0d0c11; }
+.roster-music-heading { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
+.roster-music-heading strong, .roster-music-heading small { display: block; }
+.roster-music-heading strong { color: #e4dfea; font-size: 10px; font-weight: 600; }
+.roster-music-heading small { margin-top: 3px; color: var(--muted); font-size: 9px; }
+.roster-audio-source { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border: 1px solid #ffffff0d; border-radius: 8px; background: #09090c; }
+.roster-audio-source-option { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 7px; border: 1px solid transparent; border-radius: 6px; color: #96909e; background: transparent; font: inherit; font-size: 9px; cursor: pointer; transition: color .14s, border-color .14s, background .14s; }
+.roster-audio-source-option svg { width: 13px; height: 13px; }
+.roster-audio-source-option:hover { color: #e1d9e8; }
+.roster-audio-source-option.active { border-color: #ffffff13; color: #e6dbf4; background: #211b2a; }
+.roster-audio-panel { display: grid; gap: 2px; }
+.roster-audio-panel[hidden] { display: none; }
+.roster-link-help { display: flex; align-items: flex-start; justify-content: space-between; gap: 9px; }
+.roster-link-help .roster-hint { flex: 1; }
+#roster-music-link-clear[hidden] { display: none; }
+.roster-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.roster-file-picker { display: flex; min-width: 0; align-items: center; gap: 8px; }
+.roster-file-picker > span { min-width: 0; flex: 1; overflow: hidden; color: #aaa4b0; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.roster-file-picker > [hidden] { display: none; }
+.roster-music-editor .roster-music-fields { margin-top: 2px; }
+.roster-visibility input { width: 17px; height: 17px; border-radius: 5px; }
 .roster-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 2px; }
 .roster-visibility { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 10px; cursor: pointer; }
 .roster-visibility input { margin: 0; }
@@ -306,7 +343,7 @@ tbody tr:hover { background: #17161d; }
   .roster-list-heading { align-items: flex-start; flex-direction: column; }
   .roster-list-tools { width: 100%; justify-content: space-between; }
   .roster-category-create { align-items: stretch; flex-direction: column; }
-  .roster-category-row { grid-template-columns: minmax(0,1fr) 62px auto; }
+  .roster-category-row { grid-template-columns: minmax(0,1fr) 70px auto; }
   .roster-category-row [data-roster-category-delete] { grid-column: 3; }
   .modal.roster-editor-modal { align-self: end; max-height: 92vh; padding: 18px; border-radius: 15px 15px 0 0; }
   .roster-basic-fields { grid-template-columns: 1fr; }
@@ -314,6 +351,10 @@ tbody tr:hover { background: #17161d; }
   .roster-editor-footer { align-items: stretch; flex-direction: column; }
   .roster-editor-footer > div { justify-content: flex-end; }
   .roster-visibility { min-height: 32px; }
+  .roster-file-picker { flex-wrap: wrap; }
+  .roster-file-picker > span { flex-basis: calc(100% - 130px); }
+  .roster-file-picker > .button.danger { margin-left: auto; }
+  .roster-link-help { align-items: flex-start; flex-direction: column; }
 }
 .settings-form { max-width: 540px; }
 .settings-form .field + .field { margin-top: 15px; }

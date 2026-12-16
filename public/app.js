@@ -37,6 +37,7 @@ const iconPaths = {
   down: '<path d="m7 10 5 5 5-5"/>',
   logout: '<path d="M10 17l5-5-5-5m5 5H3"/><path d="M12 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7"/>',
   plus: '<path d="M12 5v14m-7-7h14"/>',
+  minus: '<path d="M5 12h14"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   ban: '<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
@@ -654,6 +655,29 @@ function renderProfile(data) {
   document.querySelector("#add-note")?.addEventListener("click", () => openNoteModal(member.id));
 }
 
+function rosterNumberStepper(name, value, min, max, label, inputId = "") {
+  return `<span class="roster-number-stepper">
+    <button class="roster-number-button" type="button" data-number-step="-1" aria-label="Diminuir ${escapeHtml(label)}">${icon("minus")}</button>
+    <input class="input" ${inputId ? `id="${escapeHtml(inputId)}"` : ""} name="${escapeHtml(name)}" type="number" min="${min}" max="${max}" step="1" value="${escapeHtml(value)}" aria-label="${escapeHtml(label)}">
+    <button class="roster-number-button" type="button" data-number-step="1" aria-label="Aumentar ${escapeHtml(label)}">${icon("plus")}</button>
+  </span>`;
+}
+
+function bindRosterNumberSteppers(root) {
+  root.querySelectorAll(".roster-number-stepper [data-number-step]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const input = button.parentElement.querySelector('input[type="number"]');
+      const step = Number(input.step) || 1;
+      const min = input.min === "" ? -Infinity : Number(input.min);
+      const max = input.max === "" ? Infinity : Number(input.max);
+      const current = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : (min === -Infinity ? 0 : min);
+      input.value = String(Math.max(min, Math.min(max, current + Number(button.dataset.numberStep) * step)));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  });
+}
+
 async function renderRosterAdmin() {
   const data = await api("/api/roster/admin");
   const categoryNames = new Map(data.categories.map((category) => [Number(category.id), category.name]));
@@ -669,7 +693,7 @@ async function renderRosterAdmin() {
   </tr>`).join("");
   const categoryRows = data.categories.map((category) => `<form class="roster-category-row" data-roster-category="${category.id}">
     <input class="input" name="name" maxlength="48" value="${escapeHtml(category.name)}" aria-label="Nome da categoria">
-    <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${category.sort_order}" aria-label="Ordem da categoria" title="Ordem">
+    ${rosterNumberStepper("sortOrder", category.sort_order, 0, 10000, "ordem da categoria")}
     <button class="button small" type="submit">Salvar</button>
     <button class="button small danger" type="button" data-roster-category-delete="${category.id}">Excluir</button>
   </form>`).join("");
@@ -691,6 +715,7 @@ async function renderRosterAdmin() {
       </div>
     </details>`;
 
+  bindRosterNumberSteppers(document.querySelector("#page-content"));
   document.querySelector("#roster-add").addEventListener("click", () => openRosterEditor(null, data.categories));
   document.querySelectorAll("[data-roster-edit]").forEach((button) => button.addEventListener("click", () => {
     const profile = data.members.find((item) => item.discord_id === button.dataset.rosterEdit);
@@ -743,6 +768,11 @@ async function renderRosterAdmin() {
 
 function openRosterEditor(profile, categories) {
   const isEditing = Boolean(profile);
+  const hasUploadedMusic = Boolean(profile?.music_url?.startsWith("/api/roster/audio/"));
+  const discordMusicParts = profile?.music_url?.match(/^\/api\/roster\/discord-audio\/(\d{17,20})\/(\d{17,20})\/\d{17,20}$/);
+  const discordMusicLink = discordMusicParts && state.guild?.id
+    ? `https://discord.com/channels/${state.guild.id}/${discordMusicParts[1]}/${discordMusicParts[2]}` : "";
+  const initialMusicSource = hasUploadedMusic ? "file" : "link";
   const options = categories.map((category) =>
     `<option value="${category.id}" ${Number(profile?.category_id) === Number(category.id) ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("");
   const socials = profile?.socialLinks.map((link) => `${link.label} | ${link.url}`).join("\n") || "";
@@ -750,20 +780,22 @@ function openRosterEditor(profile, categories) {
   showModal(`<header class="modal-head roster-editor-head">
       <div><span class="eyebrow">${isEditing ? "ELENCO / PERFIL" : "ELENCO / NOVO PERFIL"}</span>
         <h2 id="roster-editor-title">${isEditing ? "Editar integrante" : "Adicionar integrante"}</h2>
-        <p>${isEditing ? "Atualize os detalhes deste perfil." : "Encontre uma pessoa do servidor e configure como ela aparece no elenco."}</p></div>
+        <p>${isEditing ? "Atualize as informações que aparecem na página pública." : "Siga os dois passos para adicionar alguém ao elenco."}</p>
+        <div class="roster-wizard-progress ${isEditing ? "is-complete" : ""}" id="roster-editor-progress"><span id="roster-editor-step">${isEditing ? "Passo 2 de 2 · Perfil" : "Passo 1 de 2 · Escolher conta"}</span><i></i></div></div>
       <button class="icon-button" type="button" data-close-modal aria-label="Fechar">${icon("close")}</button>
     </header>
     <div class="roster-account-picker" id="roster-account-picker" ${isEditing ? "hidden" : ""}>
-      <label class="roster-field"><span>Buscar integrante no Discord</span>
+      <label class="roster-field"><span>1. Escolha um membro do servidor</span>
         <input class="input" id="roster-discord-search" type="search" autocomplete="off" placeholder="Nome, apelido ou ID Discord">
       </label>
-      <p class="roster-hint">Digite pelo menos 2 caracteres. A conta será vinculada pelo ID, não pelo nome.</p>
+      <p class="roster-hint">Digite pelo menos 2 caracteres. A conta é vinculada pelo ID do Discord, não pelo nome.</p>
       <div class="roster-search-feedback" id="roster-search-feedback" role="status" aria-live="polite"></div>
       <div class="roster-search-results" id="roster-search-results"></div>
     </div>
     <div class="roster-selected-account" id="roster-selected-account" ${isEditing ? "" : "hidden"}></div>
     <form id="roster-profile-form" class="roster-profile-form" ${isEditing ? "" : "hidden"}>
       <input type="hidden" name="discordId" value="${escapeHtml(profile?.discord_id || "")}">
+      <div class="roster-form-section-title"><span>2. Informações do perfil</span><small>Nome, função e categoria são opcionais.</small></div>
       <div class="roster-basic-fields">
         <label class="roster-field"><span>Nome de exibição <small>Opcional</small></span>
           <input class="input" name="displayName" maxlength="48" value="${escapeHtml(profile?.display_name || "")}" placeholder="${escapeHtml(profile?.discord?.displayName || "Usar apelido do servidor")}">
@@ -775,7 +807,7 @@ function openRosterEditor(profile, categories) {
           <select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select>
         </label>
       </div>
-      <details class="roster-advanced">
+      <details class="roster-advanced" ${profile?.bio || socials || profile?.music_url ? "open" : ""}>
         <summary>Biografia, links e música <span>Opcional</span></summary>
         <div class="roster-advanced-content">
           <label class="roster-field"><span>Biografia</span>
@@ -784,14 +816,39 @@ function openRosterEditor(profile, categories) {
           <label class="roster-field"><span>Redes sociais <small>Um link por linha: Nome | https://...</small></span>
             <textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/...">${escapeHtml(socials)}</textarea>
           </label>
-          <div class="roster-music-fields">
-            <label class="roster-field"><span>Música</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Título"></label>
-            <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
-            <label class="roster-field roster-field-wide"><span>Áudio HTTPS</span><input class="input" name="musicUrl" type="url" value="${escapeHtml(profile?.music_url || "")}" placeholder="Link direto para áudio compatível"></label>
-            <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
+          <section class="roster-music-editor" aria-labelledby="roster-music-heading">
+            <div class="roster-music-heading"><div><strong id="roster-music-heading">Música do perfil</strong><small>Opcional · escolha arquivo ou link direto.</small></div></div>
+            <div class="roster-audio-source" role="group" aria-label="Origem da música">
+              <button class="roster-audio-source-option ${initialMusicSource === "link" ? "active" : ""}" type="button" data-music-source="link" aria-pressed="${initialMusicSource === "link"}">${icon("link")}Link</button>
+              <button class="roster-audio-source-option ${initialMusicSource === "file" ? "active" : ""}" type="button" data-music-source="file" aria-pressed="${initialMusicSource === "file"}">${icon("file")}Arquivo</button>
+            </div>
+            <div class="roster-audio-panel" data-music-panel="link" ${initialMusicSource !== "link" ? "hidden" : ""}>
+              <label class="roster-field"><span>Link direto da música</span>
+                <input class="input" name="musicUrl" type="url" value="${escapeHtml(discordMusicLink || (hasUploadedMusic ? "" : profile?.music_url || ""))}" placeholder="Link de áudio ou mensagem do Discord">
+              </label>
+              <input type="hidden" name="storedDiscordMusicUrl" value="${escapeHtml(discordMusicParts ? profile.music_url : "")}">
+              <div class="roster-link-help"><p class="roster-hint">Cole um link direto de áudio ou o link da mensagem Discord com o arquivo anexado. O bot precisa ter acesso ao canal.</p>
+                <button class="button small danger" type="button" id="roster-music-link-clear" ${profile?.music_url ? "" : "hidden"}>Remover música</button></div>
+            </div>
+            <div class="roster-audio-panel" data-music-panel="file" ${initialMusicSource !== "file" ? "hidden" : ""}>
+              <input class="roster-file-input" type="file" name="musicFile" accept=".mp3,.m4a,.aac,.ogg,.wav,.webm,.flac,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav,audio/webm,audio/flac">
+              <div class="roster-file-picker">
+                <button class="button" type="button" id="roster-music-pick">${icon("file")}Escolher arquivo</button>
+                <span id="roster-music-file-name">${hasUploadedMusic ? "Arquivo atual mantido" : "Nenhum arquivo selecionado"}</span>
+                <button class="button small danger" type="button" id="roster-music-clear" ${profile?.music_url ? "" : "hidden"}>Remover</button>
+              </div>
+              <p class="roster-hint">MP3, M4A, AAC, OGG, WAV, WebM ou FLAC · até 20 MB.</p>
+            </div>
+            <div class="roster-music-fields">
+              <label class="roster-field"><span>Título</span><input class="input" name="musicTitle" maxlength="100" value="${escapeHtml(profile?.music_title || "")}" placeholder="Nome da música"></label>
+              <label class="roster-field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" value="${escapeHtml(profile?.music_artist || "")}" placeholder="Nome do artista"></label>
+              <label class="roster-field roster-field-wide"><span>Capa do player <small>Opcional · HTTPS</small></span><input class="input" name="musicCover" type="url" value="${escapeHtml(profile?.music_cover || "")}" placeholder="https://..."></label>
+            </div>
+          </section>
+          <div class="roster-field roster-order-control"><label for="roster-sort-order">Ordem de exibição</label>
+            ${rosterNumberStepper("sortOrder", profile?.sort_order ?? 0, 0, 10000, "ordem de exibição", "roster-sort-order")}
           </div>
-          <label class="roster-field roster-order-control"><span>Ordem de exibição</span><input class="input" name="sortOrder" type="number" min="0" max="10000" value="${profile?.sort_order ?? 0}"></label>
-          <p class="roster-hint">O áudio só começa quando o visitante clicar em reproduzir. Avatar, banner e status vêm do Discord.</p>
+          <p class="roster-hint">A música só toca quando o visitante clicar em reproduzir. Avatar e banner vêm do Discord.</p>
         </div>
       </details>
       <footer class="roster-editor-footer">
@@ -803,17 +860,28 @@ function openRosterEditor(profile, categories) {
   const modal = document.querySelector(".modal-backdrop .modal");
   modal?.classList.add("roster-editor-modal");
   modal?.setAttribute("aria-labelledby", "roster-editor-title");
+  bindRosterNumberSteppers(modal);
   const picker = document.querySelector("#roster-account-picker");
   const selectedHolder = document.querySelector("#roster-selected-account");
   const form = document.querySelector("#roster-profile-form");
   const feedback = document.querySelector("#roster-search-feedback");
   const results = document.querySelector("#roster-search-results");
+  const musicFileInput = form.elements.musicFile;
+  const musicFileName = document.querySelector("#roster-music-file-name");
+  const musicClearButton = document.querySelector("#roster-music-clear");
+  const musicLinkInput = form.elements.musicUrl;
+  const musicLinkClearButton = document.querySelector("#roster-music-link-clear");
+  const progress = document.querySelector("#roster-editor-progress");
+  let removedExistingAudio = false;
+  form.dataset.musicSource = initialMusicSource;
   const displayAccount = (member, changeable) => {
     selectedHolder.innerHTML = `<div class="roster-selected-person">${avatar(member.avatar, member.displayName || member.username)}
       <span><strong>${escapeHtml(member.displayName || member.username)}</strong><small>${escapeHtml(member.username)} · ${escapeHtml(member.id)}</small></span></div>
       ${changeable ? '<button class="button small" type="button" id="roster-change-account">Trocar conta</button>' : '<span class="badge green">Conta vinculada</span>'}`;
     selectedHolder.hidden = false;
     form.elements.discordId.value = member.id;
+    document.querySelector("#roster-editor-step").textContent = "Passo 2 de 2 · Perfil";
+    progress.classList.add("is-complete");
   };
   if (isEditing) {
     displayAccount({
@@ -827,11 +895,54 @@ function openRosterEditor(profile, categories) {
     selectedHolder.hidden = true;
     picker.hidden = false;
     form.hidden = true;
+    document.querySelector("#roster-editor-step").textContent = "Passo 1 de 2 · Escolher conta";
+    progress.classList.remove("is-complete");
     document.querySelector("#roster-discord-search").focus();
   };
   const saveButton = form.querySelector('[type="submit"]');
   selectedHolder.addEventListener("click", (event) => {
     if (event.target.closest("#roster-change-account")) changeAccount();
+  });
+  modal.querySelectorAll("[data-music-source]").forEach((button) => {
+    button.addEventListener("click", () => {
+      form.dataset.musicSource = button.dataset.musicSource;
+      modal.querySelectorAll("[data-music-source]").forEach((option) => {
+        const selected = option === button;
+        option.classList.toggle("active", selected);
+        option.setAttribute("aria-pressed", String(selected));
+      });
+      modal.querySelectorAll("[data-music-panel]").forEach((panel) => {
+        panel.hidden = panel.dataset.musicPanel !== button.dataset.musicSource;
+      });
+    });
+  });
+  document.querySelector("#roster-music-pick").addEventListener("click", () => musicFileInput.click());
+  musicFileInput.addEventListener("change", () => {
+    const file = musicFileInput.files[0];
+    if (file) {
+      removedExistingAudio = false;
+      musicFileName.textContent = file.name;
+      musicClearButton.hidden = false;
+      return;
+    }
+    musicFileName.textContent = hasUploadedMusic ? "Arquivo atual mantido" : "Nenhum arquivo selecionado";
+  });
+  musicClearButton.addEventListener("click", () => {
+    musicFileInput.value = "";
+    musicLinkInput.value = "";
+    form.elements.storedDiscordMusicUrl.value = "";
+    removedExistingAudio = true;
+    musicFileName.textContent = "Nenhum arquivo selecionado";
+    musicClearButton.hidden = true;
+  });
+  musicLinkInput.addEventListener("input", () => {
+    if (musicLinkInput.value.trim() !== discordMusicLink) form.elements.storedDiscordMusicUrl.value = "";
+    musicLinkClearButton.hidden = !musicLinkInput.value.trim() && !form.elements.storedDiscordMusicUrl.value;
+  });
+  musicLinkClearButton.addEventListener("click", () => {
+    musicLinkInput.value = "";
+    form.elements.storedDiscordMusicUrl.value = "";
+    musicLinkClearButton.hidden = true;
   });
   document.querySelector("#roster-discord-search")?.addEventListener("input", (event) => {
     const query = event.currentTarget.value.trim();
@@ -893,25 +1004,43 @@ function openRosterEditor(profile, categories) {
       const separator = line.indexOf("|");
       return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
     });
+    const selectedMusicFile = form.dataset.musicSource === "file" ? musicFileInput.files[0] : null;
+    const enteredMusicLink = fields.musicUrl.trim();
+    const musicUrl = form.dataset.musicSource === "link"
+      ? fields.storedDiscordMusicUrl && enteredMusicLink === discordMusicLink
+        ? fields.storedDiscordMusicUrl : enteredMusicLink
+      : selectedMusicFile ? "" : hasUploadedMusic && !removedExistingAudio ? profile.music_url : "";
+    if ((selectedMusicFile || musicUrl) && (!fields.musicTitle.trim() || !fields.musicArtist.trim())) {
+      return toast("Preencha o título e o artista para adicionar a música.", "error");
+    }
     saveButton.disabled = true;
     saveButton.textContent = "Salvando…";
     try {
+      const profileData = {
+        discordId: fields.discordId,
+        displayName: fields.displayName,
+        roleLabel: fields.roleLabel,
+        categoryId: fields.categoryId,
+        bio: fields.bio,
+        socialLinks,
+        musicTitle: fields.musicTitle,
+        musicArtist: fields.musicArtist,
+        musicUrl,
+        musicCover: fields.musicCover,
+        sortOrder: Number(fields.sortOrder || 0),
+        active: form.elements.active.checked,
+      };
+      let body = profileData;
+      if (selectedMusicFile) {
+        body = new FormData();
+        Object.entries(profileData).forEach(([key, value]) => {
+          body.append(key, key === "socialLinks" ? JSON.stringify(value) : String(value ?? ""));
+        });
+        body.append("musicFile", selectedMusicFile);
+      }
       await api("/api/roster/members", {
         method: "POST",
-        body: {
-          discordId: fields.discordId,
-          displayName: fields.displayName,
-          roleLabel: fields.roleLabel,
-          categoryId: fields.categoryId,
-          bio: fields.bio,
-          socialLinks,
-          musicTitle: fields.musicTitle,
-          musicArtist: fields.musicArtist,
-          musicUrl: fields.musicUrl,
-          musicCover: fields.musicCover,
-          sortOrder: Number(fields.sortOrder || 0),
-          active: form.elements.active.checked,
-        },
+        body,
       });
       closeModal();
       toast(isEditing ? "Perfil atualizado." : "Integrante adicionado ao elenco.");
