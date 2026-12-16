@@ -80,6 +80,7 @@ test("permissoes antigas de configuracao mantem acesso completo ao gerenciamento
     "appeals.notes",
     "appeals.reverse",
     "reports.manage",
+    "roster.manage",
   ]) {
     assert.equal(access.can(permission), true);
     assert.equal(roleDefinition("legacy-admin-role", db, "guild").permissions.includes(permission), true);
@@ -107,6 +108,28 @@ test("lista do painel contém todas as permissões reconhecidas pelo backend", (
   const frontendPermissions = [...permissionBlock.matchAll(/"([^"]+)":/g)].map((match) => match[1]);
 
   assert.deepEqual([...frontendPermissions].sort(), [...KNOWN_PERMISSIONS].sort());
+});
+
+test("persistencia do elenco mantém perfis vinculados ao Discord ao excluir uma categoria", () => {
+  const guildId = `roster-test-${Date.now()}`;
+  const category = db.prepare(`
+    INSERT INTO roster_categories (guild_id, name) VALUES (?, ?)
+  `).run(guildId, "Equipe");
+  const categoryId = Number(category.lastInsertRowid);
+  const discordId = "123456789012345678";
+  db.prepare(`
+    INSERT INTO roster_members (guild_id, discord_id, category_id, display_name)
+    VALUES (?, ?, ?, ?)
+  `).run(guildId, discordId, categoryId, "Pessoa");
+
+  db.prepare("DELETE FROM roster_categories WHERE guild_id = ? AND id = ?").run(guildId, categoryId);
+  const profile = db.prepare(`
+    SELECT category_id, display_name FROM roster_members WHERE guild_id = ? AND discord_id = ?
+  `).get(guildId, discordId);
+
+  assert.equal(profile.category_id, null);
+  assert.equal(profile.display_name, "Pessoa");
+  db.prepare("DELETE FROM roster_members WHERE guild_id = ?").run(guildId);
 });
 
 test("permissoes de salas podem ser concedidas separadamente por cargo", () => {

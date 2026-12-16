@@ -128,6 +128,63 @@ function managedRoleIds(guildId) {
   return [...new Set([...Object.keys(configuredRoles()), ...savedRoleIds])];
 }
 
+const rosterProfileCache = new Map();
+const ROSTER_PROFILE_CACHE_MS = 2 * 60 * 1000;
+
+async function getRosterDiscordProfile(guild, discordId) {
+  const cached = rosterProfileCache.get(discordId);
+  if (cached && cached.expiresAt > Date.now()) return cached.profile;
+
+  let member;
+  try {
+    member = await guild.members.fetch({ user: discordId, force: true });
+  } catch (error) {
+    if ([10007, 10013].includes(error.code)) return null;
+    throw error;
+  }
+  const user = await client.users.fetch(discordId, { force: true });
+  const profile = {
+    id: user.id,
+    username: user.username,
+    globalName: user.globalName || user.username,
+    displayName: member.displayName || user.globalName || user.username,
+    avatar: user.displayAvatarURL({ size: 256 }),
+    banner: user.bannerURL({ size: 1024 }) || null,
+    status: member.presence?.status || "unknown",
+    roles: member.roles.cache.filter((role) => role.id !== guild.id)
+      .sort((left, right) => right.position - left.position).map((role) => role.name),
+  };
+  rosterProfileCache.set(discordId, { profile, expiresAt: Date.now() + ROSTER_PROFILE_CACHE_MS });
+  return profile;
+}
+
+function rosterProfileResponse(profile, discord) {
+  return {
+    discord_id: profile.discord_id,
+    category_id: profile.category_id,
+    display_name: profile.display_name,
+    role_label: profile.role_label,
+    bio: profile.bio,
+    music_title: profile.music_title,
+    music_artist: profile.music_artist,
+    music_url: profile.music_url,
+    music_cover: profile.music_cover,
+    sort_order: profile.sort_order,
+    discord: discord ? {
+      id: discord.id,
+      username: discord.username,
+      globalName: discord.globalName,
+      displayName: discord.displayName,
+      avatar: discord.avatar,
+      banner: discord.banner,
+      status: discord.status,
+      roles: discord.roles,
+    } : null,
+    socialLinks: JSON.parse(profile.social_links),
+    active: Boolean(profile.is_active),
+  };
+}
+
 app.disable("x-powered-by");
 if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.use(helmet({
@@ -139,8 +196,8 @@ app.use(helmet({
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com"],
-      imgSrc: ["'self'", "data:", "blob:", "https://cdn.discordapp.com", "https://media.discordapp.net"],
-      mediaSrc: ["'self'", "blob:"],
+      imgSrc: ["'self'", "data:", "blob:", "https:", "https://cdn.discordapp.com", "https://media.discordapp.net"],
+      mediaSrc: ["'self'", "blob:", "https:"],
       connectSrc: ["'self'"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
@@ -1908,7 +1965,9 @@ app.get("/api/logs", authenticateStaff("logs.read"), (req, res) => {
   if (action && [
     "ban", "unban", "kick", "timeout", "untimeout", "warn", "unwarn",
     "member_join", "member_leave", "role_change", "role_permissions_change",
-    "server_settings_change", "ticket_open", "ticket_claim", "ticket_close",
+    "server_settings_change", "roster_category_updated", "roster_category_deleted",
+    "roster_profile_updated", "roster_profile_deleted",
+    "ticket_open", "ticket_claim", "ticket_close",
     "ticket_reopen", "ticket_note", "member_note",
     "appeal_submitted", "appeal_decision", "appeal_assigned", "appeal_note", "appeal_reversal",
     "timeout_expired", "timeout_removed_external",
@@ -3654,6 +3713,237 @@ app.post("/internal/moderation", asyncRoute(async (req, res) => {
   res.status(201).json(result);
 }));
 
+const publicRosterLimiter = rateLimit({ windowMs: 60 * 1000, limit: 60, standardHeaders: "draft-8", legacyHeaders: false });
+
+app.get("/api/roster", publicRosterLimiter, asyncRoute(async (req, res) => {
+  if (!GUILD_ID || !client.isReady()) {
+    return res.status(503).json({ error: "Os dados do elenco estão indisponíveis enquanto o bot Discord estiver desconectado." });
+  }
+  const guild = await client.guilds.fetch(GUILD_ID);
+  const categories = db.prepare(`
+    SELECT id, name, sort_order FROM roster_categories
+    WHERE guild_id = ? ORDER BY sort_order, id
+  `).all(guild.id);
+  const profiles = db.prepare(`
+    SELECT * FROM roster_members
+    WHERE guild_id = ? AND is_active = 1
+    ORDER BY category_id IS NULL, category_id, sort_order, display_name, discord_id
+    LIMIT 100
+  `).all(guild.id);
+  const members = await Promise.all(profiles.map(async (profile) => {
+    const discord = await getRosterDiscordProfile(guild, profile.discord_id);
+    return discord ? rosterProfileResponse(profile, discord) : null;
+  }));
+  res.set("Cache-Control", "public, max-age=30");
+  res.json({ categories, members: members.filter(Boolean) });
+}));
+
+app.get("/api/roster/admin", authenticateStaff("roster.manage"), asyncRoute(async (req, res) => {
+  const categories = db.prepare(`
+    SELECT id, name, sort_order FROM roster_categories
+    WHERE guild_id = ? ORDER BY sort_order, id
+  `).all(req.staff.guild.id);
+  const profiles = db.prepare(`
+    SELECT * FROM roster_members WHERE guild_id = ?
+    ORDER BY category_id IS NULL, category_id, sort_order, display_name, discord_id
+  `).all(req.staff.guild.id);
+  const members = await Promise.all(profiles.map(async (profile) => {
+    const discord = await getRosterDiscordProfile(req.staff.guild, profile.discord_id);
+    return rosterProfileResponse(profile, discord);
+  }));
+  res.json({ categories, members });
+}));
+
+app.get("/api/roster/discord-members", authenticateStaff("roster.manage"), asyncRoute(async (req, res) => {
+  const query = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  if (query.length < 2 || query.length > 80) {
+    return res.status(400).json({ error: "Digite pelo menos 2 caracteres ou informe um ID Discord completo." });
+  }
+  let members;
+  if (/^\d{17,20}$/.test(query)) {
+    try {
+      const member = await req.staff.guild.members.fetch({ user: query, force: true });
+      members = [member];
+    } catch (error) {
+      if ([10007, 10013].includes(error.code)) members = [];
+      else throw error;
+    }
+  } else {
+    members = [...(await req.staff.guild.members.fetch({ query, limit: 10 })).values()];
+  }
+  res.json({
+    members: members.slice(0, 10).map((member) => ({
+      id: member.id,
+      displayName: member.displayName,
+      username: member.user.username,
+      avatar: member.user.displayAvatarURL({ size: 96 }),
+    })),
+  });
+}));
+
+app.post("/api/roster/categories", mutating, authenticateStaff("roster.manage"), (req, res) => {
+  const id = req.body.id === null || req.body.id === undefined || req.body.id === "" ? null : Number(req.body.id);
+  const name = typeof req.body.name === "string" ? req.body.name.trim() : "";
+  const sortOrder = req.body.sortOrder === undefined ? 0 : Number(req.body.sortOrder);
+  if ((id !== null && (!Number.isSafeInteger(id) || id < 1))
+    || !name || name.length > 48 || !Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 10_000) {
+    return res.status(400).json({ error: "Informe um nome de categoria e uma ordem válidos." });
+  }
+  if (!id && db.prepare("SELECT COUNT(*) AS count FROM roster_categories WHERE guild_id = ?")
+    .get(req.staff.guild.id).count >= 30) {
+    return res.status(409).json({ error: "O elenco pode ter no máximo 30 categorias." });
+  }
+  try {
+    if (id) {
+      const result = db.prepare(`
+        UPDATE roster_categories SET name = ?, sort_order = ?, updated_at = datetime('now')
+        WHERE id = ? AND guild_id = ?
+      `).run(name, sortOrder, id, req.staff.guild.id);
+      if (!result.changes) return res.status(404).json({ error: "Categoria não encontrada." });
+    } else {
+      db.prepare("INSERT INTO roster_categories (guild_id, name, sort_order) VALUES (?, ?, ?)")
+        .run(req.staff.guild.id, name, sortOrder);
+    }
+  } catch (error) {
+    if (error.code === "SQLITE_CONSTRAINT_UNIQUE") {
+      return res.status(409).json({ error: "Já existe uma categoria com esse nome." });
+    }
+    throw error;
+  }
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: id ? String(id) : "roster",
+    targetTag: `Categoria ${name}`,
+    action: "roster_category_updated",
+    reason: `${id ? "Categoria atualizada" : "Categoria criada"}: ${name}.`,
+  });
+  events.emit("update", { type: "roster" });
+  res.status(id ? 200 : 201).json({ ok: true });
+});
+
+app.delete("/api/roster/categories/:id", mutating, authenticateStaff("roster.manage"), (req, res) => {
+  const category = db.prepare("SELECT id, name FROM roster_categories WHERE id = ? AND guild_id = ?")
+    .get(req.params.id, req.staff.guild.id);
+  if (!category) return res.status(404).json({ error: "Categoria não encontrada." });
+  db.prepare("DELETE FROM roster_categories WHERE id = ? AND guild_id = ?")
+    .run(category.id, req.staff.guild.id);
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: String(category.id),
+    targetTag: `Categoria ${category.name}`,
+    action: "roster_category_deleted",
+    reason: `Categoria removida: ${category.name}.`,
+  });
+  events.emit("update", { type: "roster" });
+  res.json({ ok: true });
+});
+
+app.post("/api/roster/members", mutating, authenticateStaff("roster.manage"), asyncRoute(async (req, res) => {
+  const body = req.body;
+  const discordId = typeof body.discordId === "string" ? body.discordId.trim() : "";
+  const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+  const roleLabel = typeof body.roleLabel === "string" ? body.roleLabel.trim() : "";
+  const bio = typeof body.bio === "string" ? body.bio.trim() : "";
+  const sortOrder = body.sortOrder === undefined ? 0 : Number(body.sortOrder);
+  const categoryId = body.categoryId === null || body.categoryId === undefined || body.categoryId === ""
+    ? null : Number(body.categoryId);
+  const musicTitle = typeof body.musicTitle === "string" ? body.musicTitle.trim() : "";
+  const musicArtist = typeof body.musicArtist === "string" ? body.musicArtist.trim() : "";
+  const musicUrl = typeof body.musicUrl === "string" ? body.musicUrl.trim() : "";
+  const musicCover = typeof body.musicCover === "string" ? body.musicCover.trim() : "";
+  const socials = body.socialLinks === undefined ? [] : body.socialLinks;
+  const parseHttpsUrl = (value) => {
+    if (!value) return "";
+    if (typeof value !== "string" || value.length > 2048) return null;
+    try {
+      const url = new URL(value);
+      return url.protocol === "https:" && !url.username && !url.password ? url.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const safeMusicUrl = parseHttpsUrl(musicUrl);
+  const safeMusicCover = parseHttpsUrl(musicCover);
+  const normalizedSocials = Array.isArray(socials) && socials.length <= 8
+    ? socials.map((link) => ({
+      label: typeof link?.label === "string" ? link.label.trim() : "",
+      url: parseHttpsUrl(link?.url),
+    }))
+    : null;
+  if (!/^\d{17,20}$/.test(discordId) || displayName.length > 48 || roleLabel.length > 48
+    || bio.length > 1500 || !Number.isInteger(sortOrder) || sortOrder < 0 || sortOrder > 10_000
+    || (categoryId !== null && (!Number.isSafeInteger(categoryId) || categoryId < 1))
+    || (categoryId !== null && !db.prepare("SELECT 1 FROM roster_categories WHERE id = ? AND guild_id = ?")
+      .get(categoryId, req.staff.guild.id))
+    || safeMusicUrl === null || safeMusicCover === null
+    || (musicUrl && (!musicTitle || !musicArtist))
+    || musicTitle.length > 100 || musicArtist.length > 100
+    || !normalizedSocials || normalizedSocials.some((link) =>
+      !link.label || link.label.length > 32 || !link.url)) {
+    return res.status(400).json({ error: "Revise o ID Discord, os campos do perfil e os links HTTPS informados." });
+  }
+  const exists = db.prepare("SELECT 1 FROM roster_members WHERE guild_id = ? AND discord_id = ?")
+    .get(req.staff.guild.id, discordId);
+  if (!exists && db.prepare("SELECT COUNT(*) AS count FROM roster_members WHERE guild_id = ?")
+    .get(req.staff.guild.id).count >= 100) {
+    return res.status(409).json({ error: "O elenco pode ter no máximo 100 integrantes." });
+  }
+  const discordProfile = await getRosterDiscordProfile(req.staff.guild, discordId);
+  if (!discordProfile) return res.status(404).json({ error: "Esta conta não é membro do servidor configurado." });
+  const active = body.active === undefined ? true : body.active;
+  if (typeof active !== "boolean") return res.status(400).json({ error: "O estado de exibição do perfil é inválido." });
+  db.prepare(`
+    INSERT INTO roster_members (
+      guild_id, discord_id, category_id, display_name, role_label, bio, social_links,
+      music_title, music_artist, music_url, music_cover, sort_order, is_active, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(guild_id, discord_id) DO UPDATE SET
+      category_id = excluded.category_id, display_name = excluded.display_name,
+      role_label = excluded.role_label, bio = excluded.bio, social_links = excluded.social_links,
+      music_title = excluded.music_title, music_artist = excluded.music_artist,
+      music_url = excluded.music_url, music_cover = excluded.music_cover,
+      sort_order = excluded.sort_order, is_active = excluded.is_active,
+      updated_at = datetime('now')
+  `).run(req.staff.guild.id, discordId, categoryId, displayName, roleLabel, bio,
+    JSON.stringify(normalizedSocials), musicTitle, musicArtist, safeMusicUrl, safeMusicCover,
+    sortOrder, active ? 1 : 0);
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: discordId,
+    targetTag: displayName || discordProfile.displayName,
+    action: "roster_profile_updated",
+    reason: `${exists ? "Perfil do elenco atualizado" : "Perfil adicionado ao elenco"}: ${displayName || discordProfile.displayName}.`,
+  });
+  events.emit("update", { type: "roster", memberId: discordId });
+  res.status(exists ? 200 : 201).json({ ok: true });
+}));
+
+app.delete("/api/roster/members/:discordId", mutating, authenticateStaff("roster.manage"), (req, res) => {
+  const profile = db.prepare(`
+    SELECT discord_id, display_name FROM roster_members WHERE guild_id = ? AND discord_id = ?
+  `).get(req.staff.guild.id, req.params.discordId);
+  if (!profile) return res.status(404).json({ error: "Perfil do elenco não encontrado." });
+  db.prepare("DELETE FROM roster_members WHERE guild_id = ? AND discord_id = ?")
+    .run(req.staff.guild.id, profile.discord_id);
+  recordActivity({
+    guildId: req.staff.guild.id,
+    actorId: req.staff.user.id,
+    actorTag: req.staff.user.tag,
+    targetId: profile.discord_id,
+    targetTag: profile.display_name || profile.discord_id,
+    action: "roster_profile_deleted",
+    reason: "Perfil removido do elenco público.",
+  });
+  events.emit("update", { type: "roster", memberId: profile.discord_id });
+  res.json({ ok: true });
+});
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "Rota da API não encontrada." }));
 app.use("/auth", (_req, res) => res.status(404).send("Rota de autenticação não encontrada."));
 app.use("/internal", (_req, res) => res.status(404).json({ error: "Rota interna não encontrada." }));
@@ -3668,6 +3958,7 @@ app.get("/invite/:code", (_req, res) => res.sendFile(path.join(__dirname, "..", 
 app.get("/appeal", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "appeal.html")));
 app.get("/report", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "report.html")));
 app.get("/ticket", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "ticket.html")));
+app.get("/elenco", (_req, res) => res.sendFile(path.join(__dirname, "..", "public", "elenco.html")));
 app.get("/comunicacao", (_req, res) => {
   res.sendFile(path.join(__dirname, "..", "public", "comunicacao.html"));
 });

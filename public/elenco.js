@@ -1,0 +1,227 @@
+const content = document.querySelector("#roster-content");
+const modalRoot = document.querySelector("#roster-modal-root");
+const count = document.querySelector("#roster-count");
+let rosterMembers = [];
+let lastFocusedElement = null;
+let currentAudio = null;
+
+function escapeRosterHtml(value = "") {
+  return String(value).replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
+}
+
+function rosterInitial(name) {
+  return escapeRosterHtml(String(name || "?").trim().slice(0, 1).toUpperCase() || "?");
+}
+
+function rosterImage(url, name, className = "") {
+  return url
+    ? `<img class="${className || "roster-card-image"}" data-roster-image="true" data-roster-name="${escapeRosterHtml(name)}" src="${escapeRosterHtml(url)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : `<span class="roster-card-placeholder ${className}">${rosterInitial(name)}</span>`;
+}
+
+function statusMarkup(status) {
+  if (!["online", "idle", "dnd"].includes(status)) return "";
+  const labels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
+  return `<span class="roster-status ${status}" title="${labels[status]}" aria-label="${labels[status]}"></span>`;
+}
+
+function renderRoster(data) {
+  rosterMembers = data.members;
+  count.textContent = `${data.members.length} ${data.members.length === 1 ? "integrante" : "integrantes"}`;
+  if (!data.members.length) {
+    content.innerHTML = `<div class="roster-empty"><strong>O elenco está sendo preparado.</strong><p>Os perfis publicados aparecerão aqui assim que forem configurados.</p></div>`;
+    return;
+  }
+  const categoryMap = new Map(data.categories.map((category) => [Number(category.id), category.name]));
+  const grouped = new Map();
+  for (const member of data.members) {
+    const categoryId = member.category_id === null ? null : Number(member.category_id);
+    const key = categoryId === null ? "none" : String(categoryId);
+    const group = grouped.get(key) || { name: categoryMap.get(categoryId) || "Outros", members: [] };
+    group.members.push(member);
+    grouped.set(key, group);
+  }
+  const orderedGroups = [
+    ...data.categories.map((category) => grouped.get(String(category.id))).filter(Boolean),
+    grouped.get("none"),
+  ].filter(Boolean);
+  content.innerHTML = orderedGroups.map((group) => `<section class="roster-category">
+    <header class="roster-category-heading"><h2>${escapeRosterHtml(group.name)}</h2><span>${group.members.length}</span></header>
+    <div class="roster-grid">${group.members.map((member) => {
+      const name = member.display_name || member.discord.displayName || member.discord.globalName;
+      return `<button class="roster-card" type="button" data-roster-profile="${escapeRosterHtml(member.discord_id)}" aria-label="Abrir perfil de ${escapeRosterHtml(name)}">
+        <span class="roster-card-avatar">${rosterImage(member.discord.avatar, name)}${statusMarkup(member.discord.status)}</span>
+        <span class="roster-card-copy"><strong>${escapeRosterHtml(name)}</strong><span>${escapeRosterHtml(member.role_label || member.discord.roles[0] || group.name)}</span></span>
+        <span class="roster-card-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></span>
+      </button>`;
+    }).join("")}</div>
+  </section>`).join("");
+}
+
+function formatAudioTime(seconds) {
+  if (!Number.isFinite(seconds)) return "0:00";
+  const total = Math.floor(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function renderProfile(member) {
+  closeProfile(false);
+  lastFocusedElement = document.activeElement;
+  const name = member.display_name || member.discord.displayName || member.discord.globalName;
+  const statusLabels = { online: "Online", idle: "Ausente", dnd: "Ocupado" };
+  const socials = member.socialLinks.map((link) =>
+    `<a href="${escapeRosterHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeRosterHtml(link.label)}</a>`).join("");
+  const music = member.music_url
+    ? `<section class="roster-music" aria-label="Player musical">
+        <div class="roster-album">${member.music_cover
+          ? `<img src="${escapeRosterHtml(member.music_cover)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+          : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>'}</div>
+        <div class="roster-track"><strong>${escapeRosterHtml(member.music_title)}</strong><span>${escapeRosterHtml(member.music_artist)}</span></div>
+        <button class="roster-play" id="roster-play" type="button" aria-label="Reproduzir música"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg></button>
+        <audio id="roster-audio" preload="none" src="${escapeRosterHtml(member.music_url)}"></audio>
+        <div class="roster-audio-controls">
+          <input id="roster-progress" type="range" min="0" max="1000" value="0" aria-label="Progresso da música">
+          <input class="roster-volume" id="roster-volume" type="range" min="0" max="1" step="0.01" value="0.8" aria-label="Volume">
+          <div class="roster-audio-time"><span id="roster-elapsed">0:00</span><span id="roster-duration">0:00</span></div>
+        </div>
+        <p class="roster-audio-error" id="roster-audio-error" role="status" hidden></p>
+      </section>`
+    : '<p class="roster-music-empty">Nenhuma música configurada para este perfil.</p>';
+  modalRoot.innerHTML = `<div class="roster-modal-backdrop" id="roster-backdrop">
+    <section class="roster-modal" role="dialog" aria-modal="true" aria-labelledby="roster-profile-name">
+      <button class="roster-modal-close" id="roster-close" type="button" aria-label="Fechar perfil">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+      <div class="roster-modal-banner">${member.discord.banner
+        ? `<img data-roster-banner="true" src="${escapeRosterHtml(member.discord.banner)}" alt="" referrerpolicy="no-referrer">` : ""}</div>
+      <div class="roster-modal-content">
+        ${rosterImage(member.discord.avatar, name, `roster-modal-avatar${member.discord.avatar ? "" : " roster-modal-placeholder"}`)}
+        <header class="roster-modal-heading"><div><h2 id="roster-profile-name">${escapeRosterHtml(name)}</h2>
+          <p class="roster-modal-role">${escapeRosterHtml(member.role_label || member.discord.roles[0] || "Integrante")}</p></div>
+          ${statusLabels[member.discord.status] ? `<span class="roster-modal-status ${member.discord.status}">${statusLabels[member.discord.status]}</span>` : ""}
+        </header>
+        ${member.bio ? `<p class="roster-modal-bio">${escapeRosterHtml(member.bio).replace(/\n/g, "<br>")}</p>` : ""}
+        ${socials ? `<nav class="roster-socials" aria-label="Redes sociais">${socials}</nav>` : ""}
+        ${music}
+      </div>
+    </section>
+  </div>`;
+  const backdrop = document.querySelector("#roster-backdrop");
+  const closeButton = document.querySelector("#roster-close");
+  closeButton.addEventListener("click", () => closeProfile());
+  backdrop.addEventListener("click", (event) => {
+    if (event.target === backdrop) closeProfile();
+  });
+  closeButton.focus();
+  setupPlayer();
+}
+
+function setupPlayer() {
+  const audio = document.querySelector("#roster-audio");
+  if (!audio) return;
+  currentAudio = audio;
+  const playButton = document.querySelector("#roster-play");
+  const progress = document.querySelector("#roster-progress");
+  const volume = document.querySelector("#roster-volume");
+  const elapsed = document.querySelector("#roster-elapsed");
+  const duration = document.querySelector("#roster-duration");
+  const error = document.querySelector("#roster-audio-error");
+  const playIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 12 7-12 7z"/></svg>';
+  const pauseIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM15 5h4v14h-4z"/></svg>';
+  playButton.addEventListener("click", async () => {
+    error.hidden = true;
+    if (audio.paused) {
+      try { await audio.play(); }
+      catch {
+        error.textContent = "Não foi possível reproduzir esta fonte de áudio.";
+        error.hidden = false;
+      }
+    } else audio.pause();
+  });
+  audio.addEventListener("play", () => {
+    playButton.innerHTML = pauseIcon;
+    playButton.setAttribute("aria-label", "Pausar música");
+  });
+  audio.addEventListener("pause", () => {
+    playButton.innerHTML = playIcon;
+    playButton.setAttribute("aria-label", "Reproduzir música");
+  });
+  audio.addEventListener("loadedmetadata", () => { duration.textContent = formatAudioTime(audio.duration); });
+  audio.addEventListener("timeupdate", () => {
+    elapsed.textContent = formatAudioTime(audio.currentTime);
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      progress.value = String(Math.round(audio.currentTime / audio.duration * 1000));
+    }
+  });
+  audio.addEventListener("error", () => {
+    error.textContent = "A fonte de áudio não está disponível ou não é compatível.";
+    error.hidden = false;
+  });
+  progress.addEventListener("input", () => {
+    if (Number.isFinite(audio.duration) && audio.duration > 0) {
+      audio.currentTime = Number(progress.value) / 1000 * audio.duration;
+    }
+  });
+  volume.addEventListener("input", () => { audio.volume = Number(volume.value); });
+  audio.volume = Number(volume.value);
+}
+
+function closeProfile(restoreFocus = true) {
+  const backdrop = document.querySelector("#roster-backdrop");
+  if (!backdrop) return;
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio.removeAttribute("src");
+    currentAudio.load();
+    currentAudio = null;
+  }
+  backdrop.classList.add("closing");
+  backdrop.querySelector(".roster-modal")?.classList.add("closing");
+  window.setTimeout(() => {
+    if (modalRoot.contains(backdrop)) modalRoot.innerHTML = "";
+  }, 160);
+  if (restoreFocus && lastFocusedElement instanceof HTMLElement) lastFocusedElement.focus();
+}
+
+content.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-roster-profile]") : null;
+  if (!button) return;
+  const member = rosterMembers.find((item) => item.discord_id === button.dataset.rosterProfile);
+  if (member) renderProfile(member);
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.querySelector("#roster-backdrop")) closeProfile();
+});
+
+document.addEventListener("error", (event) => {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement)) return;
+  if (image.dataset.rosterImage === "true") {
+    const placeholder = document.createElement("span");
+    placeholder.className = `roster-card-placeholder ${image.className}`;
+    placeholder.textContent = String(image.dataset.rosterName || "?").trim().slice(0, 1).toUpperCase() || "?";
+    image.replaceWith(placeholder);
+  } else if (image.dataset.rosterBanner === "true") {
+    image.remove();
+  }
+}, true);
+
+async function loadRoster() {
+  content.innerHTML = '<div class="roster-loading"><span></span><span></span><span></span></div>';
+  try {
+    const response = await fetch("/api/roster", { headers: { Accept: "application/json" } });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Não foi possível carregar o elenco.");
+    renderRoster(data);
+  } catch (error) {
+    count.textContent = "";
+    content.innerHTML = `<div class="roster-error"><strong>Elenco temporariamente indisponível</strong>
+      <p>${escapeRosterHtml(error.message)}</p><button class="button" id="roster-retry" type="button">Tentar novamente</button></div>`;
+    document.querySelector("#roster-retry").addEventListener("click", loadRoster);
+  }
+}
+
+loadRoster();

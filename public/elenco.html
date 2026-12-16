@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#08080b">
+    <meta name="description" content="Conheça os integrantes da comunidade NineX.">
+    <title>ELENCO — NineX</title>
+    <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css?v=43">
+    <link rel="stylesheet" href="/elenco.css?v=1">
+  </head>
+  <body class="roster-page">
+    <header class="roster-topbar">
+      <a class="roster-brand" href="/" aria-label="NineX">
+        <img src="/ninex-logo.png?v=3" alt="NineX">
+        <span><strong>NineX</strong><small>COMUNIDADE</small></span>
+      </a>
+      <a class="button small roster-staff-link" href="/">Painel da equipe</a>
+    </header>
+    <main class="roster-main">
+      <section class="roster-intro">
+        <span class="eyebrow">NINEX / NOSSA COMUNIDADE</span>
+        <h1>ELENCO<span>.</span></h1>
+        <p>As pessoas que fazem parte da comunidade, em um só lugar.</p>
+        <div class="roster-count" id="roster-count" aria-live="polite"></div>
+      </section>
+      <section class="roster-content" id="roster-content" aria-live="polite">
+        <div class="roster-loading"><span></span><span></span><span></span></div>
+      </section>
+    </main>
+    <div id="roster-modal-root"></div>
+    <script src="/elenco.js?v=1" defer></script>
+  </body>
+</html>

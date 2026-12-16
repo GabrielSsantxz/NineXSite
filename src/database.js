@@ -490,6 +490,39 @@ db.exec(`
     message TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS roster_categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(guild_id, id)
+  );
+  CREATE INDEX IF NOT EXISTS roster_categories_order
+    ON roster_categories(guild_id, sort_order, id);
+  CREATE UNIQUE INDEX IF NOT EXISTS roster_categories_name
+    ON roster_categories(guild_id, name);
+  CREATE TABLE IF NOT EXISTS roster_members (
+    guild_id TEXT NOT NULL,
+    discord_id TEXT NOT NULL,
+    category_id INTEGER REFERENCES roster_categories(id) ON DELETE SET NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    role_label TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    social_links TEXT NOT NULL DEFAULT '[]',
+    music_title TEXT NOT NULL DEFAULT '',
+    music_artist TEXT NOT NULL DEFAULT '',
+    music_url TEXT NOT NULL DEFAULT '',
+    music_cover TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY(guild_id, discord_id)
+  );
+  CREATE INDEX IF NOT EXISTS roster_members_order
+    ON roster_members(guild_id, is_active, category_id, sort_order, discord_id);
 `);
 
 for (const [table, column, definition] of [

@@ -56,7 +56,7 @@ const iconPaths = {
 const navGroups = [
   { heading: "GERAL", links: [["dashboard", "Dashboard", "grid", "dashboard.read"], ["statistics", "Estatísticas", "chart", "dashboard.read"]] },
   { heading: "MODERAÇÃO", links: [["members", "Membros", "users", "members.read"], ["punishments", "Punições", "shield", "history.read"], ["warnings", "Advertências", "alert", "history.read"], ["history", "Histórico", "history", "history.read"], ["logs", "Logs", "file", "logs.read"]] },
-  { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
+  { heading: "EQUIPE", links: [["staff", "Staff", "usersRound", "staff.read"], ["roster", "Gerenciar elenco", "users", "roster.manage"], ["roles", "Cargos e permissões", "shield", "roles.manage"], ["activity", "Atividade da equipe", "chart", "logs.read"]] },
   { heading: "SUPORTE", links: [["tickets", "Tickets", "ticket", "tickets.manage"], ["appeals", "Apelações", "alert", "appeals.manage"], ["reports", "Atendimento de denúncias", "file", "reports.manage"]] },
   { heading: "COMUNICAÇÃO", links: [["streams", "Transmissões", "monitor", "streams.view"]] },
   { heading: "ADMINISTRAÇÃO", links: [["admin", "Visão geral", "grid", "settings.manage"], ["stream-admin", "Gerenciamento de transmissões", "monitor", "streams.view"]] },
@@ -74,6 +74,7 @@ const pageTitles = {
   history: ["Histórico", "Linha do tempo das ações de moderação."],
   logs: ["Logs de atividade", "Registros auditáveis de ações realizadas no servidor."],
   staff: ["Equipe", "Cargos e integrantes da equipe com acesso ao painel."],
+  roster: ["ELENCO", "Gerencie os perfis públicos, categorias e músicas dos integrantes."],
   roles: ["Cargos e permissões", "Defina acessos e hierarquia sem ultrapassar seu próprio nível."],
   activity: ["Atividade da equipe", "Ações registradas por responsáveis da equipe."],
   tickets: ["Central de suporte", "Atendimentos privados gerenciados pelo site."],
@@ -108,6 +109,7 @@ const permissionNames = {
   "appeals.reverse": "Reverter punições após apelações aceitas",
   "reports.manage": "Revisar denúncias",
   "staff.read": "Consultar equipe",
+  "roster.manage": "Gerenciar o elenco público",
   "roles.manage": "Gerenciar permissões",
   "settings.manage": "Gerenciar configurações",
   "streams.view": "Ver salas e participantes",
@@ -154,6 +156,7 @@ const state = {
   logs: [],
   eventSource: null,
   searchTimer: null,
+  rosterSearchTimer: null,
   presenceTimer: null,
 };
 
@@ -309,6 +312,7 @@ function showAuth(message = "") {
       </div>
     <div class="auth-error ${text ? "visible" : ""}" role="alert">${escapeHtml(text)}</div>
     <button class="button primary auth-button" id="login"><svg class="discord-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.7 5.3A18.2 18.2 0 0 0 15.2 4l-.6 1.2a17 17 0 0 0-5.2 0L8.8 4a18.2 18.2 0 0 0-4.5 1.3C1.5 9.5.7 13.6 1.1 17.6a18.2 18.2 0 0 0 5.5 2.8l1.2-2a11.8 11.8 0 0 1-1.9-.9l.5-.4a13 13 0 0 0 11.2 0l.5.4a11.8 11.8 0 0 1-1.9.9l1.2 2a18.2 18.2 0 0 0 5.5-2.8c.5-4.6-.8-8.7-3.2-12.3ZM8.5 14.8c-1.1 0-2-1-2-2.2s.9-2.2 2-2.2 2 1 2 2.2-.9 2.2-2 2.2Zm7 0c-1.1 0-2-1-2-2.2s.9-2.2 2-2.2 2 1 2 2.2-.9 2.2-2 2.2Z"/></svg>Entrar com Discord</button>
+    <a class="auth-roster-link" href="/elenco">Conheça o elenco ${icon("arrow")}</a>
     <div id="setup-message"></div>
     <div class="auth-note"><span class="icon">${icon("shield")}</span><span>O acesso é protegido por OAuth2 e verificado com os cargos do seu servidor. Apenas a equipe autorizada pode entrar.</span></div>
       <div class="auth-foot">SESSÃO SEGURA <span></span> ACESSO VALIDADO PELO SERVIDOR</div>
@@ -345,7 +349,7 @@ function renderShell() {
     </aside>
     <main class="main">
       <header class="topbar"><div class="header-leading"><button class="mobile-menu" id="mobile-menu" aria-label="Abrir menu">${icon("menu")}</button><div class="topbar-context"><div class="workspace-chip"><span class="guild-avatar">${state.guild?.icon ? `<img src="${escapeHtml(state.guild.icon)}" alt="" width="30" height="30">` : initials(state.guild?.name)}</span><span class="workspace-copy"><strong>${escapeHtml(state.guild?.name || "Servidor Discord")}</strong><span>Servidor conectado</span></span></div><span class="topbar-divider"></span><div class="crumbs"><span>NineX</span>${icon("chevron")}<span class="crumb-current">${escapeHtml(pageTitles[state.page]?.[0] || "Dashboard")}</span></div></div></div>
-        <div class="top-actions"><label class="search-global">${icon("search")}<input type="search" id="global-search" placeholder="Pesquisar membro..." autocomplete="off" aria-label="Pesquisar membros"></label><button class="header-icon" id="refresh" aria-label="Atualizar">${icon("refresh")}</button></div>
+        <div class="top-actions"><a class="button small roster-public-link" href="/elenco">ELENCO ${icon("arrow")}</a><label class="search-global">${icon("search")}<input type="search" id="global-search" placeholder="Pesquisar membro..." autocomplete="off" aria-label="Pesquisar membros"></label><button class="header-icon" id="refresh" aria-label="Atualizar">${icon("refresh")}</button></div>
       </header>
       <section class="page" id="page-content"><div class="loading-lines"><span></span><span></span><span></span></div></section>
     </main>
@@ -477,6 +481,8 @@ function activityRow(item) {
     untimeout: "timeout removido", warn: "advertência", unwarn: "advertência removida",
     member_join: "entrada no servidor", member_leave: "saída do servidor", role_change: "alteração de cargo",
     role_permissions_change: "atualização de permissões", server_settings_change: "alteração nas configurações",
+    roster_category_updated: "categoria do elenco atualizada", roster_category_deleted: "categoria do elenco removida",
+    roster_profile_updated: "perfil do elenco atualizado", roster_profile_deleted: "perfil removido do elenco",
     ticket_open: "abertura de atendimento", ticket_close: "encerramento de atendimento",
     ticket_claim: "atribuição de atendimento", ticket_reopen: "reabertura de atendimento", ticket_note: "nota no atendimento",
     appeal_submitted: "apelação enviada", appeal_decision: "decisão de apelação",
@@ -648,9 +654,202 @@ function renderProfile(data) {
   document.querySelector("#add-note")?.addEventListener("click", () => openNoteModal(member.id));
 }
 
+async function renderRosterAdmin() {
+  const data = await api("/api/roster/admin");
+  const categoryNames = new Map(data.categories.map((category) => [Number(category.id), category.name]));
+  const options = data.categories.map((category) =>
+    `<option value="${category.id}">${escapeHtml(category.name)}</option>`).join("");
+  const profiles = data.members.map((profile) => `<tr>
+    <td><div class="member-cell">${avatar(profile.discord?.avatar, profile.display_name || profile.discord?.displayName || profile.discord_id)}
+      <span><strong>${escapeHtml(profile.display_name || profile.discord?.displayName || "Membro indisponível")}</strong>
+      <span>${escapeHtml(profile.discord?.username || "Conta não encontrada")} · ${escapeHtml(profile.discord_id)}</span></span></div></td>
+    <td>${escapeHtml(categoryNames.get(Number(profile.category_id)) || "Sem categoria")}</td>
+    <td>${escapeHtml(profile.role_label || "—")}</td>
+    <td><span class="badge ${profile.active ? "green" : ""}">${profile.active ? "Publicado" : "Oculto"}</span></td>
+    <td><button class="button small" type="button" data-roster-edit="${escapeHtml(profile.discord_id)}">Editar</button>
+      <button class="button small danger" type="button" data-roster-delete="${escapeHtml(profile.discord_id)}">Remover</button></td>
+  </tr>`).join("");
+  const categoryRows = data.categories.map((category) => `<form class="roster-category-row" data-roster-category="${category.id}">
+    <input class="input" name="name" maxlength="48" value="${escapeHtml(category.name)}" aria-label="Nome da categoria">
+    <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${category.sort_order}" aria-label="Ordem da categoria">
+    <button class="button small" type="submit">Salvar</button>
+    <button class="button small danger" type="button" data-roster-category-delete="${category.id}">Excluir</button>
+  </form>`).join("");
+  document.querySelector("#page-content").innerHTML = `${pageHeading("roster", '<a class="button" href="/elenco" target="_blank" rel="noopener noreferrer">Abrir página pública ' + icon("arrow") + '</a>')}
+    <section class="roster-admin-grid">
+      <article class="card content-card">
+        <div class="card-heading"><div><h2>Integrantes</h2><p>Vincule uma conta presente no servidor pelo ID Discord.</p></div><span class="badge">${data.members.length}/100</span></div>
+        <div class="roster-discord-search"><label class="field"><span>Buscar no servidor</span><input class="input" id="roster-discord-search" placeholder="Nome, apelido ou ID Discord" autocomplete="off"></label>
+          <button class="button" id="roster-discord-search-button" type="button">Buscar</button></div>
+        <select class="select roster-member-picker" id="roster-discord-results" size="3" aria-label="Resultados de membros" hidden></select>
+        <form id="roster-profile-form" class="roster-edit-form">
+          <div class="roster-form-heading"><h3 id="roster-form-title">Adicionar perfil</h3><button class="button small" id="roster-form-reset" type="button">Limpar</button></div>
+          <label class="field"><span>Discord User ID</span><input class="input" name="discordId" id="roster-discord-id" required pattern="\\d{17,20}" maxlength="20" placeholder="ID da conta vinculada"></label>
+          <div class="roster-form-two">
+            <label class="field"><span>Nome de exibição</span><input class="input" name="displayName" maxlength="48" placeholder="Usar apelido do servidor"></label>
+            <label class="field"><span>Cargo ou função</span><input class="input" name="roleLabel" maxlength="48" placeholder="Ex.: Moderator"></label>
+          </div>
+          <label class="field"><span>Categoria</span><select class="select" name="categoryId"><option value="">Sem categoria</option>${options}</select></label>
+          <label class="field"><span>Biografia</span><textarea class="textarea" name="bio" maxlength="1500" rows="3" placeholder="Apresentação curta e opcional"></textarea></label>
+          <label class="field"><span>Redes sociais · um link por linha (Nome | https://...)</span><textarea class="textarea" name="socialLinks" rows="2" placeholder="Instagram | https://instagram.com/..."></textarea></label>
+          <div class="roster-form-three">
+            <label class="field"><span>Música</span><input class="input" name="musicTitle" maxlength="100" placeholder="Título"></label>
+            <label class="field"><span>Artista</span><input class="input" name="musicArtist" maxlength="100" placeholder="Artista"></label>
+            <label class="field"><span>Fonte de áudio HTTPS</span><input class="input" name="musicUrl" type="url" placeholder="https://.../audio.mp3"></label>
+          </div>
+          <label class="field"><span>Capa do player · HTTPS</span><input class="input" name="musicCover" type="url" placeholder="Opcional"></label>
+          <div class="roster-form-bottom"><label class="check-label"><input type="checkbox" name="active" checked><span>Exibir na página pública</span></label>
+            <label class="field roster-order-field"><span>Ordem</span><input class="input" name="sortOrder" type="number" min="0" max="10000" value="0"></label>
+            <button class="button primary" type="submit">Salvar perfil</button></div>
+          <p class="subtle-copy">Avatar, banner e status são obtidos do Discord. O player usa uma URL direta de áudio compatível e só reproduz após clique.</p>
+        </form>
+      </article>
+      <article class="card content-card roster-categories-panel">
+        <div class="card-heading"><div><h2>Categorias</h2><p>Organize seções e defina sua ordem.</p></div><span class="badge">${data.categories.length}/30</span></div>
+        <form id="roster-category-create" class="roster-category-create">
+          <input class="input" name="name" maxlength="48" placeholder="Nova categoria" required>
+          <input class="input roster-order" name="sortOrder" type="number" min="0" max="10000" value="${data.categories.length * 10}" aria-label="Ordem">
+          <button class="button primary" type="submit">Criar</button>
+        </form>
+        <div class="roster-category-list">${categoryRows || emptyState("Sem categorias", "Crie uma categoria ou mantenha os perfis em Sem categoria.", "users")}</div>
+      </article>
+    </section>
+    <article class="card content-card roster-table-card"><div class="card-heading"><div><h2>Perfis cadastrados</h2><p>As alterações são publicadas na página ELENCO.</p></div><span class="subtle-copy">${data.members.length} integrantes</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Conta vinculada</th><th>Categoria</th><th>Função</th><th>Visibilidade</th><th></th></tr></thead><tbody>${profiles || `<tr><td colspan="5">${emptyState("Elenco vazio", "Adicione uma conta do servidor para começar.", "users")}</td></tr>`}</tbody></table></div>
+    </article>`;
+
+  const form = document.querySelector("#roster-profile-form");
+  const discordSearch = document.querySelector("#roster-discord-search");
+  const searchMembers = async () => {
+    const query = discordSearch.value.trim();
+    if (query.length < 2) return toast("Digite pelo menos 2 caracteres ou um ID Discord.", "error");
+    try {
+      const { members } = await api(`/api/roster/discord-members?q=${encodeURIComponent(query)}`);
+      const resultSelect = document.querySelector("#roster-discord-results");
+      resultSelect.innerHTML = members.length
+        ? members.map((member) => `<option value="${escapeHtml(member.id)}">${escapeHtml(member.displayName)} · ${escapeHtml(member.username)} · ${escapeHtml(member.id)}</option>`).join("")
+        : '<option disabled>Nenhum membro correspondente</option>';
+      resultSelect.hidden = false;
+      if (!members.length) toast("Nenhum membro correspondente encontrado.", "error");
+    } catch (error) { toast(error.message, "error"); }
+  };
+  document.querySelector("#roster-discord-search-button").addEventListener("click", searchMembers);
+  discordSearch.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") { event.preventDefault(); searchMembers(); }
+  });
+  document.querySelector("#roster-discord-results").addEventListener("change", (event) => {
+    document.querySelector("#roster-discord-id").value = event.currentTarget.value;
+  });
+  document.querySelector("#roster-form-reset").addEventListener("click", () => {
+    form.reset();
+    form.elements.active.checked = true;
+    form.elements.sortOrder.value = "0";
+    document.querySelector("#roster-form-title").textContent = "Adicionar perfil";
+    document.querySelector("#roster-discord-id").readOnly = false;
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(form).entries());
+    const socialLinks = fields.socialLinks.split("\n").map((line) => {
+      const separator = line.indexOf("|");
+      if (separator < 0) return null;
+      return { label: line.slice(0, separator).trim(), url: line.slice(separator + 1).trim() };
+    }).filter(Boolean);
+    if (fields.socialLinks.split("\n").some((line) => line.trim() && !line.includes("|"))) {
+      return toast("Use o formato Nome | https://... em cada linha de rede social.", "error");
+    }
+    const submit = form.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api("/api/roster/members", {
+        method: "POST",
+        body: {
+          discordId: fields.discordId,
+          displayName: fields.displayName,
+          roleLabel: fields.roleLabel,
+          categoryId: fields.categoryId,
+          bio: fields.bio,
+          socialLinks,
+          musicTitle: fields.musicTitle,
+          musicArtist: fields.musicArtist,
+          musicUrl: fields.musicUrl,
+          musicCover: fields.musicCover,
+          sortOrder: Number(fields.sortOrder || 0),
+          active: form.elements.active.checked,
+        },
+      });
+      toast("Perfil salvo e publicado.");
+      await renderRosterAdmin();
+    } catch (error) { toast(error.message, "error"); }
+    finally { submit.disabled = false; }
+  });
+  document.querySelectorAll("[data-roster-edit]").forEach((button) => button.addEventListener("click", () => {
+    const profile = data.members.find((item) => item.discord_id === button.dataset.rosterEdit);
+    if (!profile) return;
+    form.elements.discordId.value = profile.discord_id;
+    form.elements.discordId.readOnly = true;
+    form.elements.displayName.value = profile.display_name;
+    form.elements.roleLabel.value = profile.role_label;
+    form.elements.categoryId.value = profile.category_id || "";
+    form.elements.bio.value = profile.bio;
+    form.elements.socialLinks.value = profile.socialLinks
+      .map((link) => `${link.label} | ${link.url}`).join("\n");
+    form.elements.musicTitle.value = profile.music_title;
+    form.elements.musicArtist.value = profile.music_artist;
+    form.elements.musicUrl.value = profile.music_url;
+    form.elements.musicCover.value = profile.music_cover;
+    form.elements.sortOrder.value = profile.sort_order;
+    form.elements.active.checked = profile.active;
+    document.querySelector("#roster-form-title").textContent = "Editar perfil";
+    form.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  document.querySelectorAll("[data-roster-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Remover este perfil do elenco público?")) return;
+    try {
+      await api(`/api/roster/members/${encodeURIComponent(button.dataset.rosterDelete)}`, { method: "DELETE" });
+      toast("Perfil removido.");
+      await renderRosterAdmin();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+  document.querySelector("#roster-category-create").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const fields = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      await api("/api/roster/categories", {
+        method: "POST",
+        body: { name: fields.name, sortOrder: Number(fields.sortOrder || 0) },
+      });
+      toast("Categoria criada.");
+      await renderRosterAdmin();
+    } catch (error) { toast(error.message, "error"); }
+  });
+  document.querySelectorAll("[data-roster-category]").forEach((categoryForm) => {
+    categoryForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const fields = Object.fromEntries(new FormData(categoryForm).entries());
+      try {
+        await api("/api/roster/categories", {
+          method: "POST",
+          body: { id: Number(categoryForm.dataset.rosterCategory), name: fields.name, sortOrder: Number(fields.sortOrder) },
+        });
+        toast("Categoria atualizada.");
+        await renderRosterAdmin();
+      } catch (error) { toast(error.message, "error"); }
+    });
+  });
+  document.querySelectorAll("[data-roster-category-delete]").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Excluir a categoria? Os perfis permanecerão no elenco, sem categoria.")) return;
+    try {
+      await api(`/api/roster/categories/${button.dataset.rosterCategoryDelete}`, { method: "DELETE" });
+      toast("Categoria removida.");
+      await renderRosterAdmin();
+    } catch (error) { toast(error.message, "error"); }
+  }));
+}
+
 function renderLogs(mode = "all") {
   const heading = pageHeading(state.page);
-  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="appeal_assigned">Atribuição de apelação</option><option value="appeal_note">Nota interna de apelação</option><option value="appeal_reversal">Reversão de punição</option><option value="report_submitted">Denúncia enviada</option><option value="report_message">Mensagem em denúncia</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
+  const options = `<option value="">Todas as ações</option><option value="ban">Banimento</option><option value="unban">Desbanimento</option><option value="kick">Expulsão</option><option value="timeout">Timeout</option><option value="untimeout">Timeout removido</option><option value="timeout_expired">Timeout encerrado</option><option value="timeout_removed_external">Timeout removido fora do painel</option><option value="warn">Advertência</option><option value="unwarn">Advertência removida</option><option value="role_change">Alteração de cargo</option><option value="role_permissions_change">Permissão alterada</option><option value="server_settings_change">Configuração alterada</option><option value="roster_category_updated">Categoria do elenco atualizada</option><option value="roster_category_deleted">Categoria do elenco removida</option><option value="roster_profile_updated">Perfil do elenco atualizado</option><option value="roster_profile_deleted">Perfil do elenco removido</option><option value="member_join">Entrada de membro</option><option value="member_leave">Saída de membro</option><option value="member_note">Observação interna</option><option value="ticket_open">Atendimento aberto</option><option value="ticket_claim">Atendimento assumido</option><option value="ticket_close">Atendimento encerrado</option><option value="ticket_reopen">Atendimento reaberto</option><option value="ticket_note">Nota no atendimento</option><option value="appeal_submitted">Apelação enviada</option><option value="appeal_decision">Decisão de apelação</option><option value="appeal_assigned">Atribuição de apelação</option><option value="appeal_note">Nota interna de apelação</option><option value="appeal_reversal">Reversão de punição</option><option value="report_submitted">Denúncia enviada</option><option value="report_message">Mensagem em denúncia</option><option value="report_decision">Decisão de denúncia</option><option value="stream_schedule_created">Sala agendada</option><option value="stream_schedule_cancelled">Agendamento cancelado</option><option value="stream_schedule_live">Sala publicada</option>`;
   const unban = mode === "punishments" && hasPermission("moderation.ban") ? `<button class="button" id="unban-button">${icon("check")}Desbanir por ID</button>` : "";
   document.querySelector("#page-content").innerHTML = `${pageHeading(state.page, unban)}<form class="toolbar" id="log-filters"><select class="select" name="action" aria-label="Tipo de ação">${options}</select><input class="input" name="actor" placeholder="ID do responsável"><input class="input" name="target" placeholder="ID do membro"><input class="input" type="date" name="from" aria-label="Data inicial"><input class="input" type="date" name="to" aria-label="Data final"><button class="button primary" type="submit">${icon("search")}Filtrar</button></form><div class="table-wrap" id="log-results"><div class="loading-lines"><span></span><span></span><span></span></div></div>`;
   const form = document.querySelector("#log-filters");
@@ -2299,6 +2498,7 @@ async function renderPage() {
     else if (["punishments", "warnings", "history", "logs"].includes(page)) renderLogs(page);
     else if (page === "activity") await renderStaffActivity();
     else if (page === "staff") await renderStaff();
+    else if (page === "roster") await renderRosterAdmin();
     else if (page === "roles") await renderRoles();
     else if (page === "tickets") await renderTickets();
     else if (page === "appeals") await renderAppeals();

@@ -16,6 +16,7 @@ const KNOWN_PERMISSIONS = [
   "appeals.reverse",
   "reports.manage",
   "staff.read",
+  "roster.manage",
   "roles.manage",
   "settings.manage",
   "streams.view",
@@ -43,6 +44,7 @@ function effectivePermissions(permissions) {
     effective.add("appeals.notes");
     effective.add("appeals.reverse");
     effective.add("reports.manage");
+    effective.add("roster.manage");
   }
   if (effective.has("streams.manage")) effective.add("streams.moderate");
   if (STREAM_PERMISSIONS.slice(1).some((permission) => effective.has(permission))) {
